@@ -46,6 +46,7 @@ class CallService : Service() {
         const val ACT_TEST = "com.mimiko.TEST"
         const val ACT_SPEAK = "com.mimiko.SPEAK"
         const val ACT_FINDSTOP = "com.mimiko.FINDSTOP"
+        const val ACT_CMD = "com.mimiko.CMD"
         var running = false
     }
 
@@ -176,6 +177,14 @@ class CallService : Service() {
             ACT_SPEAK -> if (!ringing && !inCall && !speaking) {
                 val a = i?.getStringExtra("app") ?: ""; val ti = i?.getStringExtra("title") ?: ""; val tx = i?.getStringExtra("text") ?: ""
                 speak(t("$a पर $ti का मैसेज: $tx", "$a message from $ti: $tx"))
+            }
+            ACT_CMD -> {
+                val tx = (i?.getStringExtra("text") ?: "").trim()
+                if (tx.isNotEmpty()) {
+                    ChatBus.add("u", tx)
+                    val x = tx.lowercase()
+                    if (!(runShortcut(x) || runRoutine(x) || command(x, true, false))) askAi(nameFrom(x).ifBlank { x })
+                }
             }
             ACT_TEST -> if (!ringing && !inCall) {
                 test = true; ringing = true; caller = "राहुल (टेस्ट)"; number = "9876543210"; callMood = null
@@ -533,6 +542,7 @@ class CallService : Service() {
 
     private fun speak(text: String, done: (() -> Unit)? = null) {
         lastSpoken = text
+        ChatBus.add("m", text)
         val T = tts
         if (T == null || !ttsOk) { prefs.put("lasterr", "TTS engine ready nahi hai"); finishSpeak(done); return }
         val m = curMood()
@@ -820,12 +830,14 @@ class CallService : Service() {
     }
 
     // ---------- commands ----------
-    private fun command(x: String): Boolean {
+    private fun command(x: String, force: Boolean = false, safeOnly: Boolean = false): Boolean {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastCmd < 2500) return false
+        if (!force && now - lastCmd < 2500) return false
         val busy = ringing || inCall
         val wk = has(x, prefs.g("wake_words"))
+        if (!safeOnly && !force && (runShortcut(x) || runRoutine(x))) { lastCmd = now; prefs.bump(); return true }
         fun c(k: String) = has(x, prefs.g(k))
+        fun r(k: String) = !safeOnly && has(x, prefs.g(k))
         val ok: Boolean = when {
             finder != null && c("cmd_find_stop") -> { findOff(); speak(t("ठीक है, बंद कर दिया।", "Okay, stopped.")); true }
             c("cmd_autocut_off") -> { prefs.putB("autocut", false); speak(t("ठीक है, ऑटो कट बंद।", "Auto cut is off.")); true }
@@ -844,42 +856,43 @@ class CallService : Service() {
             c("cmd_vol_up") -> { volume(true); true }
             c("cmd_next") -> { mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT); true }
             c("cmd_prev") -> { mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS); true }
-            c("cmd_music") -> { mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); true }
-            c("cmd_timer") -> { setTimer(x); true }
-            c("cmd_alarm") -> { setAlarm(x); true }
-            c("cmd_open") -> { openApp(x); true }
+            r("cmd_music") -> { mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); true }
+            r("cmd_timer") -> { setTimer(x); true }
+            r("cmd_alarm") -> { setAlarm(x); true }
+            r("cmd_open") -> { openApp(x); true }
             c("cmd_vibrate") -> { ringer(AudioManager.RINGER_MODE_VIBRATE, "फोन वाइब्रेट पर कर दिया।", "Phone set to vibrate."); true }
-            c("cmd_silent") -> { ringer(AudioManager.RINGER_MODE_SILENT, "फोन साइलेंट कर दिया।", "Phone is silent now."); true }
-            c("cmd_normal") -> { ringer(AudioManager.RINGER_MODE_NORMAL, "रिंग चालू कर दी।", "Ringer is back on."); true }
+            r("cmd_silent") -> { ringer(AudioManager.RINGER_MODE_SILENT, "फोन साइलेंट कर दिया।", "Phone is silent now."); true }
+            r("cmd_normal") -> { ringer(AudioManager.RINGER_MODE_NORMAL, "रिंग चालू कर दी।", "Ringer is back on."); true }
             inCall && c("cmd_speaker_off") -> { try { am.isSpeakerphoneOn = false } catch (e: Exception) {}; speak(t("स्पीकर बंद।", "Speaker off.")); true }
             inCall && c("cmd_speaker_on") -> { try { am.isSpeakerphoneOn = true } catch (e: Exception) {}; speak(t("स्पीकर चालू।", "Speaker on.")); true }
             inCall && c("cmd_mic_unmute") -> { try { am.isMicrophoneMute = false } catch (e: Exception) {}; speak(t("माइक चालू।", "Mic is on.")); true }
             inCall && c("cmd_mic_mute") -> { try { am.isMicrophoneMute = true } catch (e: Exception) {}; speak(t("माइक म्यूट।", "Mic muted.")); true }
-            c("cmd_time") -> {
+            r("cmd_time") -> {
                 val tm = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
                 speak(t("अभी $tm हुए हैं।", "It is $tm.")); true
             }
-            c("cmd_battery") -> { val b = battery(); speak(t("बैटरी $b प्रतिशत है।", "Battery is at $b percent.")); true }
-            c("cmd_briefing") -> { briefing(); true }
-            c("cmd_birthday") -> {
+            r("cmd_battery") -> { val b = battery(); speak(t("बैटरी $b प्रतिशत है।", "Battery is at $b percent.")); true }
+            r("cmd_briefing") -> { briefing(); true }
+            r("cmd_birthday") -> {
                 val bd = birthdays()
                 speak(if (bd.isEmpty()) t("आज किसी का जन्मदिन नहीं है।", "No birthdays today.") else t("आज ${bd.joinToString(" और ")} का जन्मदिन है।", "Birthday today: ${bd.joinToString(" and ")}.")); true
             }
-            c("cmd_repeat") -> { speak(lastSpoken); true }
-            c("cmd_find") -> { findOn(); true }
-            c("cmd_notes_read") -> {
+            r("cmd_repeat") -> { speak(lastSpoken); true }
+            r("cmd_find") -> { findOn(); true }
+            r("cmd_notes_read") -> {
                 val n = prefs.notes().takeLast(5)
                 speak(if (n.isEmpty()) t("कोई नोट नहीं है।", "You have no notes.") else t("तुम्हारे नोट्स: ", "Your notes: ") + n.joinToString(". ")); true
             }
-            c("cmd_note") -> {
+            r("cmd_note") -> {
                 val kw = kwOf(x, prefs.g("cmd_note"))
                 val txt = if (kw != null) x.substring(x.indexOf(kw) + kw.length).trim() else ""
                 if (txt.isBlank()) speak(t("क्या नोट करूँ?", "What should I note?")) else { prefs.addNote(txt); speak(t("नोट कर लिया।", "Noted.")) }
                 true
             }
-            c("cmd_callback") -> { callBack(); true }
-            c("cmd_sms") -> { smsByVoice(x); true }
-            c("cmd_call") -> { callByName(x); true }
+            r("cmd_callback") -> { callBack(); true }
+            r("cmd_reply") -> { replyByVoice(x); true }
+            r("cmd_sms") -> { smsByVoice(x); true }
+            r("cmd_call") -> { callByName(x); true }
             wk && c("cmd_sos") -> { sos(); true }
             busy && c("cut") -> { cutCall(); true }
             ringing && c("ans") -> { answerCall(); true }
@@ -893,26 +906,122 @@ class CallService : Service() {
         val now = SystemClock.elapsedRealtime()
         if (speaking || now < deafUntil || now - lastCmd < 2500) return
         val busy = ringing || inCall
-        var heard = false
+        var wakeText: String? = null
         for (s in l) {
             val x = s.lowercase()
             val wake = has(x, prefs.g("wake_words"))
-            if (wake) heard = true
-            if (!busy && !wake) continue
+            if (wake && wakeText == null) wakeText = x
+            if (!busy && !wake && !prefs.b("wakefree")) continue
             if (busy && prefs.b("wake") && !wake) continue
-            if (command(x)) return
+            if (command(x, false, !busy && !wake)) { ChatBus.add("u", x); return }
         }
-        if (isFinal && heard && !busy) {
-            lastCmd = now
-            speak(t("जी " + prefs.g("owner") + ", बोलिए।", "Yes, " + prefs.g("owner") + "?"))
+        if (isFinal && wakeText != null && !busy) { lastCmd = now; routeFree(wakeText) }
+    }
+
+    // ---------- shortcuts, routines, reply, AI ----------
+    private fun runShortcut(x: String): Boolean {
+        for (ln in prefs.g("shortcuts").lines()) {
+            val s = ln.trim()
+            if (s.isEmpty() || s.startsWith("#")) continue
+            val i = s.indexOf('=')
+            if (i <= 0) continue
+            val phrase = s.substring(0, i).trim()
+            if (phrase.isNotEmpty() && has(x, phrase)) { doAction(s.substring(i + 1).trim()); return true }
         }
+        return false
+    }
+
+    private fun doAction(a: String) {
+        val i = a.indexOf(':')
+        val k = if (i > 0) a.substring(0, i).trim().lowercase() else ""
+        val v = if (i > 0) a.substring(i + 1).trim() else a
+        when (k) {
+            "open" -> openApp(v)
+            "call" -> {
+                val n = if (v.any { it.isLetter() }) numberOf(v) else v
+                if (n != null) { speak(t("$v को कॉल लगा रही हूँ।", "Calling $v.")); dial(n) } else speak(t("नंबर नहीं मिला।", "Number not found."))
+            }
+            "sms" -> {
+                val j = v.indexOf(':')
+                if (j > 0) {
+                    val who = v.substring(0, j).trim()
+                    val n = if (who.any { it.isLetter() }) numberOf(who) else who
+                    if (n != null && sendSms(n, v.substring(j + 1).trim())) speak(t("मैसेज भेज दिया।", "Message sent.")) else speak(t("मैसेज नहीं गया।", "Message failed."))
+                }
+            }
+            "url" -> try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(v)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); speak(t("ठीक है।", "Okay."))
+            } catch (e: Exception) { prefs.put("lasterr", "url: " + e.message) }
+            "say" -> speak(v)
+            "cmd" -> command(v.lowercase(), true, false)
+            else -> speak(a)
+        }
+    }
+
+    private fun runRoutine(x: String): Boolean {
+        for (ln in prefs.g("routines").lines()) {
+            val s = ln.trim()
+            if (s.isEmpty() || s.startsWith("#")) continue
+            val i = s.indexOf('=')
+            if (i <= 0) continue
+            if (has(x, s.substring(0, i).trim())) {
+                runSteps(s.substring(i + 1).split(";").map { it.trim() }.filter { it.isNotEmpty() }, 0)
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun runSteps(st: List<String>, i: Int) {
+        if (i >= st.size) return
+        val s = st[i]
+        if (s.startsWith("say ", true)) speak(s.substring(4)) else command(s.lowercase(), true, false)
+        main.postDelayed({ runSteps(st, i + 1) }, 3000)
+    }
+
+    private fun replyByVoice(x: String) {
+        val kw = kwOf(x, prefs.g("cmd_reply"))
+        val txt = if (kw != null) x.substring(x.indexOf(kw) + kw.length).trim() else ""
+        if (txt.isBlank()) { speak(t("क्या जवाब भेजूँ?", "What should I reply?")); return }
+        if (NotifService.reply(this, txt)) speak(t("जवाब भेज दिया: $txt", "Reply sent: $txt"))
+        else speak(t("कोई मैसेज नहीं मिला जिसका जवाब दूँ।", "No message to reply to."))
+    }
+
+    private fun routeFree(text: String) {
+        val q = nameFrom(text)
+        ChatBus.add("u", text)
+        if (q.length < 3) { speak(t("जी " + prefs.g("owner") + ", बोलिए।", "Yes, " + prefs.g("owner") + "?")); return }
+        if (!prefs.b("ai") || prefs.g("ai_key").isBlank()) {
+            speak(t("मुझे ये समझ नहीं आया। कमांड दोबारा बोलो।", "I did not get that. Please say it again.")); return
+        }
+        askAi(q)
+    }
+
+    private fun askAi(q: String) {
+        if (!prefs.b("ai") || prefs.g("ai_key").isBlank()) { speak(t("मुझे ये समझ नहीं आया।", "I did not get that.")); return }
+        AiBrain.ask(prefs, q, Prefs.persona(curMood()).title) { ans, err ->
+            main.post {
+                if (ans == null) { prefs.put("lasterr", err ?: "AI fail"); speak(t("AI से जवाब नहीं आया, इंटरनेट और key देखो।", "No AI reply. Check internet and key.")) }
+                else aiReply(ans)
+            }
+        }
+    }
+
+    private fun aiReply(a: String) {
+        if (a.startsWith("CMD:", true)) {
+            val ph = a.substring(4).trim().lowercase()
+            if (has(ph, prefs.g("cmd_sms")) || has(ph, prefs.g("cmd_sos"))) {
+                speak(t("मैसेज भेजने के लिए सीधे बोलो: नाम को मैसेज भेजो।", "For messages, say it directly: message name ...")); return
+            }
+            if (!command(ph, true, false)) speak(t("ये मैं नहीं कर पाई।", "I could not do that."))
+        } else speak(a)
     }
 
     // ---------- voice in ----------
     private val listener = object : RecognitionListener {
         override fun onResults(b: Bundle?) {
             val l = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            if (l != null && l.isNotEmpty()) { prefs.put("lastheard", l[0]); if (prefs.g("lasterr").startsWith("Mic")) prefs.put("lasterr", ""); handle(l, true) }
+            if (l != null && l.isNotEmpty()) { prefs.put("lastheard", l[0]); prefs.addHeard(l[0]); if (prefs.g("lasterr").startsWith("Mic")) prefs.put("lasterr", ""); handle(l, true) }
             again(300)
         }
         override fun onPartialResults(b: Bundle?) {

@@ -24,6 +24,10 @@ class Prefs(c: Context) {
         val l = (p.getString("hist", "") ?: "").split("\n").filter { it.isNotBlank() }.takeLast(99) + "$t  •  $who  •  $action"
         p.edit().putString("hist", l.joinToString("\n")).apply()
     }
+    fun addHeard(s: String) {
+        val l = g("heardlog").split("\n").filter { it.isNotBlank() }.takeLast(7) + s
+        put("heardlog", l.joinToString("\n"))
+    }
     fun clearHist() = p.edit().putString("hist", "").apply()
 
     fun seen(n: String): Boolean = (p.getStringSet("seen", null) ?: setOf<String>()).contains(n)
@@ -40,7 +44,7 @@ class Prefs(c: Context) {
     fun export(suffix: String? = null): String {
         val o = JSONObject()
         for ((k, v) in p.all) {
-            if (k in setOf("hist", "lasterr", "lastheard", "seen", "xp", "notes")) continue
+            if (k in setOf("hist", "lasterr", "lastheard", "heardlog", "seen", "xp", "notes", "ai_key")) continue
             if (suffix != null && !k.endsWith("_$suffix")) continue
             if (v is String) o.put(k, v) else if (v is Boolean) o.put(k, v)
         }
@@ -50,7 +54,7 @@ class Prefs(c: Context) {
     fun import(s: String): Int {
         val o = JSONObject(s); val e = p.edit(); var n = 0
         for (k in o.keys()) {
-            if (k in setOf("hist", "seen", "xp")) continue
+            if (k in setOf("hist", "seen", "xp", "ai_key")) continue
             val v = o.get(k)
             if (v is String) { e.putString(k, v); n++ } else if (v is Boolean) { e.putBoolean(k, v); n++ }
         }
@@ -161,7 +165,7 @@ class Prefs(c: Context) {
             "sos_numbers" to "", "sos_text" to "EMERGENCY! मुझे मदद चाहिए। मेरी लोकेशन:",
             "cut" to "cut,कट,काट,कट कर,डिस्कनेक्ट,रख दो,band,बंद,end call,decline,hang up,reject,disconnect",
             "ans" to "utha,उठा,उठाओ,answer,आंसर,ans,receive,रिसीव,pick,हाँ बोल,accept,pick up",
-            "wake_words" to "mimiko,मिमिको,मीमिको,mimi ko,मिमी को,mimico,meemiko,mimeko,मिमेको",
+            "wake_words" to "mimiko,मिमिको,मीमिको,mimi ko,मिमी को,mimico,meemiko,mimeko,मिमेको,मीमी को,मिमीको,मीमीको,hey mimiko,ok mimiko",
             "greet" to "हेलो जी, मैं {name} बोल रही हूँ। {owner} अभी व्यस्त हैं, आप बताइए क्या काम है?",
             "rules" to "# naam ya number = persona ya cut\n# persona: pyaari, gussa, bindaas, tsundere, kawaii, madara, jarvis, shy, ice, villain\n# Mummy=pyaari\n# 98765=cut\nunknown=gussa",
             "cmd_silent" to "silent,साइलेंट,सायलेंट,चुप,चुप हो जाओ",
@@ -203,7 +207,11 @@ class Prefs(c: Context) {
             "cmd_mode_game" to "gaming mode,गेमिंग मोड",
             "cmd_mode_meet" to "meeting mode,मीटिंग मोड",
             "cmd_mode_drive" to "driving mode,ड्राइविंग मोड,गाड़ी चला रहा हूँ",
-            "cmd_mode_normal" to "normal mode,नॉर्मल मोड,सामान्य मोड,mode off"
+            "cmd_mode_normal" to "normal mode,नॉर्मल मोड,सामान्य मोड,mode off",
+            "cmd_reply" to "reply,रिप्लाई,जवाब दो,जवाब भेजो,reply karo",
+            "ai_model" to "claude-haiku-5-5", "ai_key" to "", "heardlog" to "",
+            "shortcuts" to "# phrase=action (comma se kai phrase bhi de sakte ho)\n# actions: open:whatsapp | call:Papa | sms:Papa:aa raha hu | url:google.navigation:q=home | say:All the best | cmd:torch on\n# ghar chalo=url:google.navigation:q=home\n# papa ko phone=call:Papa",
+            "routines" to "# name=step;step;step   (har step ek command hota hai)\ngood night=sleep mode;alarm 6:30 am\nwork mode=meeting mode;torch off"
         )
     }
 }

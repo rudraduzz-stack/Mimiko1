@@ -168,6 +168,7 @@ class MainActivity : Activity() {
         }
         btn("🔊 Voice test (awaaz check)") { voiceTest() }
         btn("🎤 Mic test (main kya sun rahi hu)") { micTest() }
+        btn("💬 Chat with Mimiko") { startActivity(Intent(this, ChatActivity::class.java)) }
         btn("📜 Call history") {
             val l = p.hist()
             AlertDialog.Builder(this).setTitle("Call history")
@@ -268,6 +269,7 @@ class MainActivity : Activity() {
         sw("Auto-cut mode (har call apne aap kate)", "autocut")
         sw("Hamesha sunna (sirf 'Mimiko' bolne par kaam)", "always")
         sw("Call ke dauraan bhi wake word zaroori", "wake")
+        sw("Bina Mimiko bole bhi safe commands chalein (DND, torch, volume, modes)", "wakefree")
         sw("Ringtone dabao jab Mimiko sun rahi ho (behtar listening)", "quiet")
         sw("Offline speech pehle try karo", "offline")
         sw("Awaaz tez karke bolna (volume boost)", "boost")
@@ -293,6 +295,18 @@ class MainActivity : Activity() {
         lbl("Emergency numbers (comma se, jaise 98xxxxxxx,97xxxxxxx)"); edit("sos_numbers")
         lbl("Emergency SMS text"); edit("sos_text", true)
         note("'Mimiko emergency' bolne par ye SMS (location ke saath) in numbers par jayega. Sirf wake word ke saath chalta hai.")
+
+        card("🧠 AI dimaag (Claude)")
+        sw("AI se baatein aur natural commands (ON)", "ai")
+        lbl("API key (console.anthropic.com se)"); edit("ai_key").inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        lbl("Model"); edit("ai_model")
+        note("Key sirf is phone mein rehti hai. 'Mimiko' ke baad jo command na samajh aaye wo AI ke paas jata hai, aur wo baat Anthropic ke server par jaati hai. Har sawaal par thode paise lagte hain. Backup mein key share nahi hoti.")
+
+        card("⚡ Shortcuts & Routines")
+        note("Shortcut: tumhara phrase kuch bhi kaam kar sakta hai. Routine: ek phrase se kai commands ek saath, ';' se alag.")
+        lbl("Shortcuts"); edit("shortcuts", true)
+        lbl("Routines"); edit("routines", true)
+        lbl("Message ka voice reply (jaise: reply haan aa raha hu)"); edit("cmd_reply", true)
 
         // COMMANDS
         card("🎙 Commands (comma se, khud badlo)")
@@ -451,7 +465,7 @@ class MainActivity : Activity() {
             else -> "❌ ${p.g("tlang_$curMood")} voice data nahi"
         }
         val nl = (Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: "").contains(packageName)
-        val err = p.g("lasterr"); val heard = p.g("lastheard")
+        val err = p.g("lasterr"); val hl = p.g("heardlog")
         diag.text = listOf(
             "${mark(perm(Manifest.permission.RECORD_AUDIO))} Mic",
             "${mark(perm(Manifest.permission.READ_PHONE_STATE))} Phone state",
@@ -468,7 +482,7 @@ class MainActivity : Activity() {
             "${mark(pm.isIgnoringBatteryOptimizations(packageName))} Battery unrestricted",
             "${mark(SpeechRecognizer.isRecognitionAvailable(this))} Speech recognition",
             ttsLine,
-            if (heard.isNotBlank()) "👂 Last suna: $heard" else "👂 Abhi kuch nahi suna",
+            if (hl.isNotBlank()) "👂 Mimiko ne ye suna (naya neeche):\n" + hl else "👂 Abhi kuch nahi suna",
             if (err.isNotBlank()) "⚠ Last error: $err" else "No errors"
         ).joinToString("\n")
     }
