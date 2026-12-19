@@ -22,6 +22,7 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.text.InputType
 import android.view.View
+import android.view.ViewGroup
 import android.widget.*
 import java.util.*
 
@@ -105,9 +106,19 @@ class MainActivity : Activity() {
         s.setPadding(0, dp(8), 0, dp(8)); cur.addView(s)
     }
 
+    private fun styled(items: List<String>): ArrayAdapter<String> = object : ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, items) {
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val v = super.getView(position, convertView, parent) as TextView; v.setTextColor(txt); return v
+        }
+        override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val v = super.getDropDownView(position, convertView, parent) as TextView
+            v.setTextColor(Color.BLACK); v.setBackgroundColor(Color.WHITE); return v
+        }
+    }
+
     private fun spin(items: List<String>): Spinner {
         val s = Spinner(this)
-        s.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, items)
+        s.adapter = styled(items)
         cur.addView(s); return s
     }
 
@@ -363,7 +374,7 @@ class MainActivity : Activity() {
         val lg = tlangE.text.toString().take(2)
         val vs = try { T.voices?.filter { it.locale.language == lg }?.map { it.name }?.sorted() ?: listOf() } catch (e: Exception) { listOf<String>() }
         voiceNames = listOf("Auto") + vs
-        voiceSp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, voiceNames)
+        voiceSp.adapter = styled(voiceNames)
         voiceSp.setSelection(maxOf(0, voiceNames.indexOf(p.g("voice_$curMood"))))
     }
 
@@ -416,7 +427,7 @@ class MainActivity : Activity() {
         r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, p.g("lang"))
-            .putExtra("android.speech.extra.ADDITIONAL_LANGUAGES", arrayOf(p.g("lang2")))
+            .putExtra("android.speech.extra.ADDITIONAL_LANGUAGES", p.g("lang2").split(",").map { it.trim() }.filter { it.isNotBlank() }.toTypedArray())
             .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5))
     }
 

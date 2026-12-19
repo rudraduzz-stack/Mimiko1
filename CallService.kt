@@ -912,7 +912,7 @@ class CallService : Service() {
     private val listener = object : RecognitionListener {
         override fun onResults(b: Bundle?) {
             val l = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-            if (l != null && l.isNotEmpty()) { prefs.put("lastheard", l[0]); handle(l, true) }
+            if (l != null && l.isNotEmpty()) { prefs.put("lastheard", l[0]); if (prefs.g("lasterr").startsWith("Mic")) prefs.put("lasterr", ""); handle(l, true) }
             again(300)
         }
         override fun onPartialResults(b: Bundle?) {
@@ -951,7 +951,7 @@ class CallService : Service() {
                 r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                     .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     .putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.g("lang"))
-                    .putExtra("android.speech.extra.ADDITIONAL_LANGUAGES", arrayOf(prefs.g("lang2")))
+                    .putExtra("android.speech.extra.ADDITIONAL_LANGUAGES", prefs.g("lang2").split(",").map { it.trim() }.filter { it.isNotBlank() }.toTypedArray())
                     .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
                     .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 8)
