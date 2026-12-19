@@ -943,8 +943,11 @@ class CallService : Service() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) { prefs.put("lasterr", "Speech service nahi mili (Google app update karo)"); return }
         main.post {
             try {
-                var r = sr
-                if (r == null) { r = SpeechRecognizer.createSpeechRecognizer(this); r.setRecognitionListener(listener); sr = r } else r.cancel()
+                val old = sr
+                val r: SpeechRecognizer = if (old == null) {
+                    val n = SpeechRecognizer.createSpeechRecognizer(this)
+                    n.setRecognitionListener(listener); sr = n; n
+                } else { old.cancel(); old }
                 r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                     .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     .putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.g("lang"))
