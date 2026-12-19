@@ -16,10 +16,11 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.text.InputType
-import android.view.Gravity
 import android.view.View
 import android.widget.*
 import java.util.*
@@ -46,6 +47,8 @@ class MainActivity : Activity() {
     private var accent = 0
     private var txt = 0
     private var cardC = 0
+    private var skipSave = false
+    private var pendingKey = ""
     private val h = Handler(Looper.getMainLooper())
 
     private fun dp(v: Int) = Ui.dp(this, v)
@@ -53,8 +56,10 @@ class MainActivity : Activity() {
     private fun dim(): Int = (txt and 0x00FFFFFF) or 0xB3000000.toInt()
     private fun perm(s: String) = checkSelfPermission(s) == PackageManager.PERMISSION_GRANTED
     private fun mark(b: Boolean) = if (b) "✅" else "❌"
+    private fun pick(code: Int) = startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type = "image/*"; addCategory(Intent.CATEGORY_OPENABLE) }, code)
+    private fun hardRecreate() { skipSave = true; recreate() }
 
-    // ---------- small UI builders ----------
+    // ---------- builders ----------
     private fun card(title: String) {
         val c = LinearLayout(this)
         c.orientation = LinearLayout.VERTICAL
@@ -106,6 +111,10 @@ class MainActivity : Activity() {
         cur.addView(s); return s
     }
 
+    private fun share(s: String) {
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, s), "Share"))
+    }
+
     // ---------- screen ----------
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
@@ -131,11 +140,10 @@ class MainActivity : Activity() {
         content.setPadding(dp(14), dp(28), dp(14), dp(40))
         sv.addView(content); frame.addView(sv, FrameLayout.LayoutParams(-1, -1)); setContentView(frame)
 
-        // header
         val title = TextView(this); title.text = "👁️ Mimiko"; title.textSize = 32f
         title.setTypeface(null, Typeface.BOLD); title.setTextColor(accent); content.addView(title)
-        val sub = TextView(this); sub.text = "ミミコ • Anime AI Call Assistant"; sub.setTextColor(dim()); sub.setPadding(0, 0, 0, dp(14))
-        content.addView(sub)
+        val sub = TextView(this); sub.text = "ミミコ • Anime AI Call Assistant • Lv ${p.level()} ❤️"
+        sub.setTextColor(dim()); sub.setPadding(0, 0, 0, dp(14)); content.addView(sub)
 
         curMood = p.g("mood").let { m -> if (Prefs.PERSONAS.any { it.id == m }) m else "pyaari" }
 
@@ -148,18 +156,26 @@ class MainActivity : Activity() {
             else startService(Intent(this, CallService::class.java).setAction(CallService.ACT_TEST))
         }
         btn("🔊 Voice test (awaaz check)") { voiceTest() }
+        btn("🎤 Mic test (main kya sun rahi hu)") { micTest() }
         btn("📜 Call history") {
             val l = p.hist()
             AlertDialog.Builder(this).setTitle("Call history")
                 .setMessage(if (l.isEmpty()) "Abhi koi call nahi." else l.joinToString("\n\n"))
                 .setPositiveButton("OK", null).setNegativeButton("Clear") { _, _ -> p.clearHist() }.show()
         }
+        btn("📝 Mere notes") {
+            val l = p.notes()
+            AlertDialog.Builder(this).setTitle("Notes").setMessage(if (l.isEmpty()) "Koi note nahi. Bolo: Mimiko note likho ..." else l.joinToString("\n"))
+                .setPositiveButton("OK", null).setNegativeButton("Clear") { _, _ -> p.put("notes", "") }.show()
+        }
 
-        // SETUP + DIAG
+        // SETUP
         card("🛠 Setup (ek baar)")
         btn("1) Sab permissions do") {
             val l = mutableListOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.READ_PHONE_STATE,
-                Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS)
+                Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS,
+                Manifest.permission.READ_CALENDAR, Manifest.permission.CALL_PHONE, Manifest.permission.SEND_SMS,
+                Manifest.permission.ACCESS_FINE_LOCATION)
             if (Build.VERSION.SDK_INT >= 33) l.add(Manifest.permission.POST_NOTIFICATIONS)
             requestPermissions(l.toTypedArray(), 1)
         }
@@ -173,14 +189,29 @@ class MainActivity : Activity() {
             try { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))) }
             catch (e: Exception) { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
         }
-        btn("5) Do Not Disturb access (silent/DND ke liye)") {
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
-        }
+        btn("5) Do Not Disturb access (silent/DND)") { startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) }
+        btn("6) Notification access (messages padhne ke liye)") { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
         btn("⚙ Phone ki Text-to-speech settings") {
             try { startActivity(Intent("com.android.settings.TTS_SETTINGS")) } catch (e: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
         }
+        note("Quick Settings (upar se swipe) mein Mimiko ka tile jodke ek tap se ON/OFF kar sakte ho.")
         lbl("Status check")
         diag = TextView(this); diag.setTextColor(txt); diag.textSize = 13f; cur.addView(diag)
+
+        // LANGUAGE
+        card("🌐 Language")
+        lbl("Sunne ki language (tum kis language mein bolte ho)")
+        val names = Prefs.LANGS.keys.toList(); val codes = Prefs.LANGS.values.toList()
+        val ls = spin(names); ls.setSelection(maxOf(0, codes.indexOf(p.g("lang"))))
+        ls.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(a: AdapterView<*>?, v: View?, i: Int, id: Long) { p.put("lang", codes[i]) }
+            override fun onNothingSelected(a: AdapterView<*>?) {}
+        }
+        lbl("Doosri language bhi samjho (jaise en-IN, taaki English commands bhi chalein)"); edit("lang2")
+        lbl("Language pack (lines + commands us language mein badal jayengi)")
+        val pk = spin(listOf("Hindi / Hinglish (default)", "English", "Japanese 日本語"))
+        btn("Pack lagao") { save(); p.applyPack(listOf("hi", "en", "ja")[pk.selectedItemPosition]); hardRecreate() }
+        note("App ke buttons Hinglish mein rehte hain. Pack se Mimiko ki baat aur commands badalte hain. Japanese mein sirf call utha/kaat aur naam wale commands diye hain, baaki commands tum khud likh sakte ho.")
 
         // PERSONA
         card("🎭 Character & Voice")
@@ -203,41 +234,76 @@ class MainActivity : Activity() {
             }
             override fun onNothingSelected(a: AdapterView<*>?) {}
         }
-        lbl("Caller photo / character image (poori screen par lagegi)")
-        btn("🖼 Call screen photo chuno") {
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type = "image/*"; addCategory(Intent.CATEGORY_OPENABLE) }, 7)
-        }
+        btn("🖼 Call screen photo (sabke liye)") { pick(7) }
         btn("Photo hatao (emoji use ho)") { p.put("charUri", ""); toast("Done") }
-        note("Note: ye phone ki TTS awaazein hain, kisi character ki asli awaaz nahi. Madara-style jaisa effect pitch aur speed se aata hai.")
+        note("Ye phone ki TTS awaazein hain, kisi character ki asli awaaz nahi. Madara, villain jaisa effect pitch aur speed se aata hai.")
 
-        // CALLER RULES
+        // RULES
         card("👥 Caller rules")
         note("Har line: naam ya number = persona (ya cut). Pehli match jeetegi. 'unknown' = anjaan number.")
         edit("rules", true)
+        btn("👤 Kisi caller ki alag photo lagao") {
+            val e = EditText(this); e.hint = "Naam ya number (jaise Mummy)"
+            AlertDialog.Builder(this).setTitle("Kis caller ki photo?").setView(e)
+                .setPositiveButton("Photo chuno") { _, _ ->
+                    pendingKey = e.text.toString().trim().lowercase()
+                    if (pendingKey.isNotBlank()) pick(9)
+                }.setNegativeButton("Cancel", null).show()
+        }
+        btn("Saari caller photos hatao") { p.put("cphotos", ""); toast("Done") }
 
-        // COMMANDS
-        card("🎙 Commands & Modes")
+        // FEATURES
+        card("✨ Features")
         sw("Auto-cut mode (har call apne aap kate)", "autocut")
         sw("Hamesha sunna (sirf 'Mimiko' bolne par kaam)", "always")
         sw("Call ke dauraan bhi wake word zaroori", "wake")
-        sw("Awaaz tez karke bolna (media volume boost)", "boost")
+        sw("Ringtone dabao jab Mimiko sun rahi ho (behtar listening)", "quiet")
+        sw("Offline speech pehle try karo", "offline")
+        sw("Awaaz tez karke bolna (volume boost)", "boost")
+        sw("Gussa badhta jaye (call na uthao to)", "escalate")
+        sw("Private mode (announcement sirf earphone mein)", "private")
+        sw("Time ke hisaab se mood (subah pyaari, raat shy)", "timemood")
+        sw("VIP: DND mein starred contacts aur baar-baar wale ring karein", "vipdnd")
+        sw("Flip karo to ring silent", "flip")
+        sw("Phone 3 baar hilao to call cut", "shake")
+        sw("Cut/Miss hone par auto-SMS bhejo", "autosms")
+        sw("Aate hue messages padhke sunao", "readmsg")
+        sw("Charger lagane/hatane par bolo", "charger")
         sw("Auto-answer (experimental)", "auto")
-        lbl("Wake words (comma se)"); edit("wake_words", true)
-        lbl("Cut commands"); edit("cut", true)
-        lbl("Answer commands"); edit("ans", true)
-        lbl("Silent commands"); edit("cmd_silent", true)
-        lbl("Vibrate commands"); edit("cmd_vibrate", true)
-        lbl("Ring normal commands"); edit("cmd_normal", true)
-        lbl("DND ON commands"); edit("cmd_dnd_on", true)
-        lbl("DND OFF commands"); edit("cmd_dnd_off", true)
-        lbl("Auto-cut ON commands"); edit("cmd_autocut_on", true)
-        lbl("Auto-cut OFF commands"); edit("cmd_autocut_off", true)
-        lbl("Time / Battery / Repeat commands"); edit("cmd_time", true); edit("cmd_battery", true); edit("cmd_repeat", true)
+        lbl("Auto-SMS ka text"); edit("sms_text", true)
+        lbl("Study mode SMS"); edit("sms_study", true)
+        lbl("Meeting mode SMS"); edit("sms_meet", true)
+        lbl("Driving mode SMS"); edit("sms_drive", true)
+
+        card("🌙 Schedule & SOS")
+        sw("Roz raat ko apne aap DND (schedule)", "sch_on")
+        lbl("Shuru (HH:MM)"); edit("sch_from")
+        lbl("Khatam (HH:MM)"); edit("sch_to")
+        lbl("Emergency numbers (comma se, jaise 98xxxxxxx,97xxxxxxx)"); edit("sos_numbers")
+        lbl("Emergency SMS text"); edit("sos_text", true)
+        note("'Mimiko emergency' bolne par ye SMS (location ke saath) in numbers par jayega. Sirf wake word ke saath chalta hai.")
+
+        // COMMANDS
+        card("🎙 Commands (comma se, khud badlo)")
+        lbl("Wake words"); edit("wake_words", true)
+        lbl("Call cut"); edit("cut", true)
+        lbl("Call answer"); edit("ans", true)
+        val cmds = listOf("cmd_silent" to "Silent", "cmd_vibrate" to "Vibrate", "cmd_normal" to "Ring normal", "cmd_dnd_on" to "DND ON (jaise: 1 ghante ke liye DND on)",
+            "cmd_dnd_off" to "DND OFF", "cmd_autocut_on" to "Auto-cut ON", "cmd_autocut_off" to "Auto-cut OFF", "cmd_torch_on" to "Torch ON",
+            "cmd_torch_off" to "Torch OFF", "cmd_vol_up" to "Volume up", "cmd_vol_down" to "Volume down", "cmd_open" to "App kholo (jaise: WhatsApp kholo)",
+            "cmd_timer" to "Timer (10 minute ka timer)", "cmd_alarm" to "Alarm (6 baje ka alarm)", "cmd_music" to "Music play/pause",
+            "cmd_next" to "Next song", "cmd_prev" to "Previous song", "cmd_find" to "Find my phone", "cmd_find_stop" to "Find band karo",
+            "cmd_note" to "Note likho", "cmd_notes_read" to "Notes padho", "cmd_call" to "Naam se call lagao", "cmd_sms" to "Naam ko SMS bhejo",
+            "cmd_callback" to "Wapas call", "cmd_briefing" to "Briefing", "cmd_birthday" to "Birthday", "cmd_sos" to "Emergency SOS",
+            "cmd_speaker_on" to "Speaker ON (call mein)", "cmd_speaker_off" to "Speaker OFF", "cmd_mic_mute" to "Mic mute (call mein)",
+            "cmd_mic_unmute" to "Mic unmute", "cmd_mode_sleep" to "Sleep mode", "cmd_mode_study" to "Study mode", "cmd_mode_game" to "Gaming mode",
+            "cmd_mode_meet" to "Meeting mode", "cmd_mode_drive" to "Driving mode", "cmd_mode_normal" to "Normal mode",
+            "cmd_time" to "Time batao", "cmd_battery" to "Battery batao", "cmd_repeat" to "Dobara bolo")
+        for ((k, l) in cmds) { lbl(l); edit(k, true) }
         lbl("Auto-answer greeting ({name} {owner})"); edit("greet", true)
         lbl("AI ka naam"); edit("name")
         lbl("Tumhara naam (owner)"); edit("owner")
-        lbl("Sunne ki language (hi-IN, en-IN)"); edit("lang")
-        note("Bolne ka tareeka: 'Mimiko silent kar do', 'Mimiko DND on', 'Mimiko auto cut on', 'Mimiko time batao', 'Mimiko battery'. Call aane par seedha 'utha lo' ya 'cut kar do'.")
+        note("Bolne ka tareeka: 'Mimiko silent kar do', 'Mimiko 1 ghante ke liye DND on', 'Mimiko Rahul ko message bhejo ghar aa raha hu', 'Mimiko WhatsApp kholo'. Call aane par seedha 'utha lo' ya 'cut kar do'.")
 
         // LOOK
         card("🎨 Look & Theme (khud design karo)")
@@ -248,13 +314,21 @@ class MainActivity : Activity() {
         lbl("Background neeche"); edit("th_bg2")
         lbl("Card color"); edit("th_card")
         lbl("Text color"); edit("th_text")
-        btn("🖼 App background photo") {
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type = "image/*"; addCategory(Intent.CATEGORY_OPENABLE) }, 8)
-        }
+        btn("🖼 App background photo") { pick(8) }
         btn("Background photo hatao") { p.put("bgUri", ""); toast("Save + 'UI lagao' dabao") }
         btn("✨ UI lagao (colors apply)") { save(); recreate() }
 
-        card("💾 Save")
+        card("💾 Backup & Share")
+        btn("📤 Poori settings backup/share") { save(); share(p.export()) }
+        btn("🎭 Sirf current character share") { save(); share(p.export(curMood)) }
+        btn("📥 Restore / character import (paste)") {
+            val e = EditText(this); e.hint = "Yahan backup text paste karo"; e.minLines = 4
+            AlertDialog.Builder(this).setTitle("Restore").setView(e)
+                .setPositiveButton("Lagao") { _, _ ->
+                    try { val n = p.import(e.text.toString().trim()); toast("$n settings mil gayi"); hardRecreate() }
+                    catch (x: Exception) { toast("Ye valid backup nahi hai") }
+                }.setNegativeButton("Cancel", null).show()
+        }
         btn("Save karo") { save(); toast("Saved ✅") }
         note("Settings apne aap bhi save hoti hain jab app band karte ho.")
 
@@ -319,6 +393,33 @@ class MainActivity : Activity() {
         T.speak(say, TextToSpeech.QUEUE_FLUSH, null, "t")
     }
 
+    private fun micTest() {
+        if (!perm(Manifest.permission.RECORD_AUDIO)) { toast("Pehle mic permission do"); return }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) { toast("Phone mein speech recognition nahi hai. Google app update karo."); return }
+        val r = SpeechRecognizer.createSpeechRecognizer(this)
+        r.setRecognitionListener(object : RecognitionListener {
+            override fun onResults(b: Bundle?) {
+                val l = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                AlertDialog.Builder(this@MainActivity).setTitle("Maine ye suna")
+                    .setMessage(if (l.isNullOrEmpty()) "Kuch samajh nahi aaya" else l.joinToString("\n")).setPositiveButton("OK", null).show()
+                r.destroy()
+            }
+            override fun onError(e: Int) { toast("Mic error code $e. Phone ya Google app check karo."); r.destroy() }
+            override fun onReadyForSpeech(q: Bundle?) { toast("🎤 Ab bolo: Mimiko call cut kar do") }
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(v: Float) {}
+            override fun onBufferReceived(b: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onPartialResults(b: Bundle?) {}
+            override fun onEvent(t: Int, q: Bundle?) {}
+        })
+        r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, p.g("lang"))
+            .putExtra("android.speech.extra.ADDITIONAL_LANGUAGES", arrayOf(p.g("lang2")))
+            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5))
+    }
+
     private fun toggle() {
         if (CallService.running) startService(Intent(this, CallService::class.java).setAction(CallService.ACT_STOP))
         else try { startForegroundService(Intent(this, CallService::class.java)) } catch (e: Exception) { toast("Pehle permissions do") }
@@ -338,24 +439,31 @@ class MainActivity : Activity() {
             TextToSpeech.LANG_AVAILABLE, TextToSpeech.LANG_COUNTRY_AVAILABLE, TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE -> "✅ Voice ready"
             else -> "❌ ${p.g("tlang_$curMood")} voice data nahi"
         }
-        val err = p.g("lasterr")
+        val nl = (Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: "").contains(packageName)
+        val err = p.g("lasterr"); val heard = p.g("lastheard")
         diag.text = listOf(
             "${mark(perm(Manifest.permission.RECORD_AUDIO))} Mic",
             "${mark(perm(Manifest.permission.READ_PHONE_STATE))} Phone state",
             "${mark(perm(Manifest.permission.ANSWER_PHONE_CALLS))} Call answer/cut",
             "${mark(perm(Manifest.permission.READ_CALL_LOG))} Call log (number)",
             "${mark(perm(Manifest.permission.READ_CONTACTS))} Contacts (naam)",
+            "${mark(perm(Manifest.permission.SEND_SMS))} SMS bhejna",
+            "${mark(perm(Manifest.permission.CALL_PHONE))} Call lagana",
+            "${mark(perm(Manifest.permission.READ_CALENDAR))} Calendar",
+            "${mark(perm(Manifest.permission.ACCESS_FINE_LOCATION))} Location (SOS)",
             "${mark(Settings.canDrawOverlays(this))} Full-screen overlay",
             "${mark(nm.isNotificationPolicyAccessGranted)} DND access",
+            "${mark(nl)} Notification access",
             "${mark(pm.isIgnoringBatteryOptimizations(packageName))} Battery unrestricted",
             "${mark(SpeechRecognizer.isRecognitionAvailable(this))} Speech recognition",
             ttsLine,
+            if (heard.isNotBlank()) "👂 Last suna: $heard" else "👂 Abhi kuch nahi suna",
             if (err.isNotBlank()) "⚠ Last error: $err" else "No errors"
         ).joinToString("\n")
     }
 
     override fun onResume() { super.onResume(); refresh() }
-    override fun onPause() { save(); super.onPause() }
+    override fun onPause() { if (!skipSave) save(); super.onPause() }
     override fun onDestroy() { tts?.shutdown(); super.onDestroy() }
 
     override fun onRequestPermissionsResult(r: Int, ps: Array<out String>, g: IntArray) {
@@ -363,10 +471,13 @@ class MainActivity : Activity() {
     }
 
     override fun onActivityResult(r: Int, c: Int, d: Intent?) {
-        if ((r == 7 || r == 8) && c == RESULT_OK) d?.data?.let {
+        if ((r == 7 || r == 8 || r == 9) && c == RESULT_OK) d?.data?.let {
             try { contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (e: Exception) {}
-            if (r == 7) { p.put("charUri", it.toString()); toast("Call screen photo set ✅") }
-            else { p.put("bgUri", it.toString()); toast("Background set. 'UI lagao' dabao") }
+            when (r) {
+                7 -> { p.put("charUri", it.toString()); toast("Call screen photo set ✅") }
+                8 -> { p.put("bgUri", it.toString()); toast("Background set. 'UI lagao' dabao") }
+                else -> { p.put("cphotos", (p.g("cphotos") + "\n" + pendingKey + "|" + it.toString()).trim()); toast("Caller photo set ✅") }
+            }
         }
     }
 }

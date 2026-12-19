@@ -15,12 +15,12 @@ object Ui {
         val g = GradientDrawable(); g.setColor(color); g.cornerRadius = dp(c, r).toFloat(); return g
     }
 
-    fun callView(c: Context, p: Prefs, name: String, num: String, line: String, mood: String,
+    fun callView(c: Context, p: Prefs, name: String, num: String, line: String, mood: String, photo: String,
                  onAns: () -> Unit, onCut: () -> Unit): View {
         val per = Prefs.persona(mood)
         val root = FrameLayout(c)
         root.setBackgroundColor(per.bg)
-        val uri = p.g("charUri")
+        val uri = photo.ifBlank { p.g("charUri") }
         if (uri.isNotBlank()) {
             val iv = ImageView(c)
             iv.scaleType = ImageView.ScaleType.CENTER_CROP

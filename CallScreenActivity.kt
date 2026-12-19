@@ -22,7 +22,7 @@ class CallScreenActivity : Activity() {
         val p = Prefs(this)
         fun go(a: String) { startService(Intent(this, CallService::class.java).setAction(a)) }
         setContentView(Ui.callView(this, p, intent.getStringExtra("name") ?: "", intent.getStringExtra("num") ?: "",
-            intent.getStringExtra("line") ?: "", intent.getStringExtra("mood") ?: p.g("mood"),
+            intent.getStringExtra("line") ?: "", intent.getStringExtra("mood") ?: p.g("mood"), intent.getStringExtra("photo") ?: "",
             { go(CallService.ACT_ANSWER) }, { go(CallService.ACT_CUT) }))
     }
 

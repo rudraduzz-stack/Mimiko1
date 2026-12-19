@@ -6,10 +6,22 @@ import android.content.*
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.location.LocationManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.Ringtone
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.*
+import android.provider.AlarmClock
+import android.provider.CalendarContract
 import android.provider.ContactsContract
 import android.provider.Settings
 import android.speech.RecognitionListener
@@ -18,7 +30,9 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.telecom.TelecomManager
+import android.telephony.SmsManager
 import android.telephony.TelephonyManager
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import java.text.SimpleDateFormat
@@ -30,6 +44,8 @@ class CallService : Service() {
         const val ACT_CUT = "com.mimiko.CUT"
         const val ACT_STOP = "com.mimiko.STOP"
         const val ACT_TEST = "com.mimiko.TEST"
+        const val ACT_SPEAK = "com.mimiko.SPEAK"
+        const val ACT_FINDSTOP = "com.mimiko.FINDSTOP"
         var running = false
     }
 
@@ -44,6 +60,9 @@ class CallService : Service() {
     private var speaking = false
     private var announced = false
     private var known = true
+    private var recorded = false
+    private var firstTime = false
+    private var flipped = false
     private var number: String? = null
     private var caller = ""
     private var tpl = ""
@@ -51,10 +70,23 @@ class CallService : Service() {
     private var lastEnd = 0L
     private var lastCmd = 0L
     private var deafUntil = 0L
+    private var shakes = 0
+    private var lastShake = 0L
     private var savedVol = -1
+    private var ringerSaved = -1
+    private var escLevel = 0
     private var lastSpoken = ""
     private var overlay: View? = null
+    private var finder: Ringtone? = null
+    private var torchOn = false
+    private var lastMissedNum: String? = null
+    private val recent = HashMap<String, MutableList<Long>>()
+    private val smsSent = HashMap<String, Long>()
 
+    private val am: AudioManager get() = getSystemService(AudioManager::class.java)
+    private val nmgr: NotificationManager get() = getSystemService(NotificationManager::class.java)
+
+    // ---------- receivers ----------
     private val rx = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             val num = i.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
@@ -62,15 +94,49 @@ class CallService : Service() {
                 TelephonyManager.EXTRA_STATE_RINGING ->
                     if (!test && SystemClock.elapsedRealtime() - lastEnd > 1500) ring(num)
                 TelephonyManager.EXTRA_STATE_OFFHOOK -> if (ringing && !test) {
-                    ringing = false; inCall = true; log("Uthaya (phone se)"); dismissRing()
+                    ringing = false; inCall = true; stopRingFx(); log("Uthaya (phone se)"); dismissRing()
                 }
                 TelephonyManager.EXTRA_STATE_IDLE -> if (!test) {
-                    if (ringing) log("Missed / Rejected")
+                    if (ringing) { log("Missed / Rejected"); autoSms(); notifyCallback() }
                     endAll()
                 }
             }
         }
     }
+
+    private val pwr = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (!prefs.b("charger") || ringing || inCall) return
+            when (i.action) {
+                Intent.ACTION_POWER_CONNECTED -> speak(t("चार्जिंग शुरू, थैंक यू!", "Charging started, thank you!"))
+                Intent.ACTION_POWER_DISCONNECTED -> speak(t("चार्जर हटा दिया।", "Charger removed."))
+                Intent.ACTION_BATTERY_LOW -> speak(t("बैटरी बहुत कम है, प्लीज़ चार्ज करो!", "Battery is very low, please charge me!"))
+            }
+        }
+    }
+
+    private val sl = object : SensorEventListener {
+        override fun onSensorChanged(e: SensorEvent) {
+            if (!ringing) return
+            val x = e.values[0]; val y = e.values[1]; val z = e.values[2]
+            if (prefs.b("flip") && z < -8f && !flipped) { flipped = true; silenceRing() }
+            val g = Math.sqrt((x * x + y * y + z * z).toDouble())
+            if (prefs.b("shake") && g > 25) {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastShake > 200) {
+                    shakes = if (now - lastShake < 1000) shakes + 1 else 1
+                    lastShake = now
+                    if (shakes >= 3) { shakes = 0; log("Shake se cut"); cutCall() }
+                }
+            }
+        }
+        override fun onAccuracyChanged(s: Sensor?, a: Int) {}
+    }
+
+    private val tick = object : Runnable {
+        override fun run() { try { poll() } catch (e: Exception) {}; main.postDelayed(this, 30000) }
+    }
+    private val escRun = Runnable { escalate() }
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -78,9 +144,9 @@ class CallService : Service() {
         super.onCreate()
         prefs = Prefs(this)
         running = true
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel("svc", "Mimiko", NotificationManager.IMPORTANCE_LOW))
-        nm.createNotificationChannel(NotificationChannel("ring", "Incoming call", NotificationManager.IMPORTANCE_HIGH))
+        nmgr.createNotificationChannel(NotificationChannel("svc", "Mimiko", NotificationManager.IMPORTANCE_LOW))
+        nmgr.createNotificationChannel(NotificationChannel("ring", "Incoming call", NotificationManager.IMPORTANCE_HIGH))
+        nmgr.createNotificationChannel(NotificationChannel("info", "Mimiko alerts", NotificationManager.IMPORTANCE_DEFAULT))
         val n = Notification.Builder(this, "svc").setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("Mimiko ON").setContentText("Main sun rahi hu").setOngoing(true).build()
         try {
@@ -92,7 +158,12 @@ class CallService : Service() {
             if (!ttsOk) prefs.put("lasterr", "TTS engine start nahi hua")
         }
         val f = IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED)
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(rx, f, Context.RECEIVER_EXPORTED) else registerReceiver(rx, f)
+        val f2 = IntentFilter(Intent.ACTION_POWER_CONNECTED)
+        f2.addAction(Intent.ACTION_POWER_DISCONNECTED); f2.addAction(Intent.ACTION_BATTERY_LOW)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(rx, f, Context.RECEIVER_EXPORTED); registerReceiver(pwr, f2, Context.RECEIVER_EXPORTED)
+        } else { registerReceiver(rx, f); registerReceiver(pwr, f2) }
+        main.postDelayed(tick, 5000)
         if (prefs.b("always")) main.postDelayed({ startListen() }, 1500)
     }
 
@@ -101,8 +172,14 @@ class CallService : Service() {
             ACT_ANSWER -> answerCall()
             ACT_CUT -> cutCall()
             ACT_STOP -> stopSelf()
+            ACT_FINDSTOP -> findOff()
+            ACT_SPEAK -> if (!ringing && !inCall && !speaking) {
+                val a = i?.getStringExtra("app") ?: ""; val ti = i?.getStringExtra("title") ?: ""; val tx = i?.getStringExtra("text") ?: ""
+                speak(t("$a पर $ti का मैसेज: $tx", "$a message from $ti: $tx"))
+            }
             ACT_TEST -> if (!ringing && !inCall) {
                 test = true; ringing = true; caller = "राहुल (टेस्ट)"; number = "9876543210"; callMood = null
+                escLevel = 0; flipped = false; startRingFx()
                 tpl = pick("ring_" + curMood()); showRing(); announce()
             }
         }
@@ -111,22 +188,59 @@ class CallService : Service() {
 
     override fun onDestroy() {
         running = false
-        restoreVol(); removeOverlay()
-        try { unregisterReceiver(rx) } catch (e: Exception) {}
+        main.removeCallbacks(tick); main.removeCallbacks(escRun)
+        restoreVol(); removeOverlay(); findOff(); stopRingFx()
+        try { unregisterReceiver(rx); unregisterReceiver(pwr) } catch (e: Exception) {}
         try { sr?.destroy() } catch (e: Exception) {}
         tts?.shutdown()
         super.onDestroy()
     }
 
     // ---------- helpers ----------
-    private fun curMood(): String = callMood ?: prefs.g("mood")
-    private fun fmt(t: String) = t.replace("{owner}", prefs.g("owner")).replace("{caller}", caller).replace("{name}", prefs.g("name"))
+    private fun curMood(): String {
+        callMood?.let { return it }
+        if (prefs.b("timemood")) {
+            val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            return when { h in 5..10 -> "pyaari"; h in 18..22 -> "bindaas"; h >= 23 || h < 5 -> "shy"; else -> prefs.g("mood") }
+        }
+        return prefs.g("mood")
+    }
+    private fun fmt(s: String) = s.replace("{owner}", prefs.g("owner")).replace("{caller}", caller).replace("{name}", prefs.g("name"))
     private fun pick(k: String): String = prefs.g(k).split("\n").filter { it.isNotBlank() }.ifEmpty { listOf("") }.random()
-    private fun has(t: String, list: String) = list.split(",").any { it.trim().isNotEmpty() && t.contains(it.trim().lowercase()) }
     private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
     private fun t(hi: String, en: String): String = if (prefs.g("tlang_" + curMood()).startsWith("en")) en else hi
     private fun log(action: String) = prefs.addHist(action, caller.ifBlank { "?" })
     private fun active() = ringing || inCall || prefs.b("always")
+
+    private fun nz(s: String): String = s.lowercase().replace("ँ", "ं").replace("़", "").replace(Regex("[^\\p{L}\\p{M}\\p{N}]"), "")
+    private fun dist(a: String, b: String): Int {
+        val d = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            var prev = d[0]; d[0] = i
+            for (j in 1..b.length) {
+                val tmp = d[j]
+                d[j] = minOf(d[j] + 1, d[j - 1] + 1, prev + if (a[i - 1] == b[j - 1]) 0 else 1)
+                prev = tmp
+            }
+        }
+        return d[b.length]
+    }
+    private fun fuzzy(t: String, k: String): Boolean {
+        val n = k.length
+        for (len in (n - 1)..(n + 1)) {
+            if (len < 1 || len > t.length) continue
+            for (i in 0..(t.length - len)) if (dist(t.substring(i, i + len), k) <= 1) return true
+        }
+        return false
+    }
+    private fun has(t: String, list: String): Boolean {
+        val raw = t.lowercase(); val flat = nz(t)
+        return list.split(",").any { w ->
+            val k = w.trim().lowercase(); val kn = nz(k)
+            k.isNotEmpty() && (raw.contains(k) || flat.contains(kn) || (kn.length >= 6 && fuzzy(flat, kn)))
+        }
+    }
+    private fun kwOf(t: String, list: String): String? = list.split(",").map { it.trim().lowercase() }.firstOrNull { it.isNotEmpty() && t.contains(it) }
 
     private fun lookup(num: String?): String? {
         if (num.isNullOrBlank() || !granted(Manifest.permission.READ_CONTACTS)) return null
@@ -138,51 +252,130 @@ class CallService : Service() {
         } catch (e: Exception) { null }
     }
 
+    private fun numberOf(name: String): String? {
+        if (name.isBlank() || !granted(Manifest.permission.READ_CONTACTS)) return null
+        return try {
+            contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " LIKE ?", arrayOf("%$name%"), null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+        } catch (e: Exception) { null }
+    }
+
+    private fun matches(key: String): Boolean {
+        val nm = caller.lowercase(); val digits = (number ?: "").filter { it.isDigit() }
+        return when {
+            key == "unknown" -> !known
+            key == "*" -> true
+            key.all { it.isDigit() || it == '+' } -> digits.isNotEmpty() && digits.endsWith(key.filter { it.isDigit() })
+            else -> nm.contains(key)
+        }
+    }
+
     private fun rule(): String? {
-        val nm = caller.lowercase()
-        val digits = (number ?: "").filter { it.isDigit() }
         for (ln in prefs.g("rules").lines()) {
             val s = ln.trim()
             if (s.isEmpty() || s.startsWith("#")) continue
             val i = s.lastIndexOf('=')
             if (i <= 0) continue
-            val key = s.substring(0, i).trim().lowercase()
-            val v = s.substring(i + 1).trim().lowercase()
-            val hit = when {
-                key == "unknown" -> !known
-                key == "*" -> true
-                key.all { it.isDigit() || it == '+' } -> digits.isNotEmpty() && digits.endsWith(key.filter { it.isDigit() })
-                else -> nm.contains(key)
-            }
-            if (hit) return v
+            if (matches(s.substring(0, i).trim().lowercase())) return s.substring(i + 1).trim().lowercase()
         }
         return null
     }
 
+    private fun photoFor(): String {
+        for (ln in prefs.g("cphotos").lines()) {
+            val i = ln.indexOf('|')
+            if (i <= 0) continue
+            if (matches(ln.substring(0, i).trim().lowercase())) return ln.substring(i + 1).trim()
+        }
+        return ""
+    }
+
     private fun applyRule(r: String?) { callMood = if (r != null && Prefs.PERSONAS.any { it.id == r }) r else null }
 
+    private fun headset(): Boolean = try {
+        am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+            it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+        }
+    } catch (e: Exception) { false }
+
     // ---------- call flow ----------
+    private fun recordNumber() {
+        val n = number ?: return
+        if (recorded) return
+        recorded = true
+        firstTime = !prefs.seen(n) && lookup(n) == null
+        prefs.addSeen(n)
+        val l = recent.getOrPut(n) { ArrayList() }
+        val now = System.currentTimeMillis()
+        l.add(now); l.removeAll { now - it > 600000 }
+    }
+
+    private fun extraLine(): String {
+        val n = number ?: return ""
+        if ((recent[n]?.size ?: 0) >= 3) return " " + t("ये नंबर बार-बार कॉल कर रहा है, शायद ज़रूरी है।", "This number keeps calling, it may be urgent.")
+        if (firstTime) return " " + t("ये नंबर पहली बार कॉल कर रहा है।", "This number is calling for the first time.")
+        return ""
+    }
+
     private fun ring(num: String?) {
         if (num != null) number = num
         val cn = lookup(number)
         val nm = cn ?: number ?: "अनजान नंबर"
         known = cn != null || number == null
-        if (ringing) {
-            if (nm != caller) {
-                caller = nm
-                val r = rule()
-                if (prefs.b("autocut") || r == "cut") { autoCut(); return }
-                applyRule(r); tpl = pick("ring_" + curMood()); showRing()
-            }
-            return
-        }
-        ringing = true; caller = nm; announced = false
+        val fresh = !ringing
+        if (fresh) { ringing = true; caller = nm; announced = false; recorded = false; escLevel = 0; flipped = false; startRingFx() }
+        else if (nm == caller) return
+        else caller = nm
+        recordNumber()
         val r = rule()
         if (prefs.b("autocut") || r == "cut") { autoCut(); return }
         applyRule(r)
         tpl = pick("ring_" + curMood())
         showRing()
-        if (number == null) main.postDelayed({ if (ringing) announce() }, 900) else announce()
+        if (fresh) { if (number == null) main.postDelayed({ if (ringing) announce() }, 900) else announce() }
+    }
+
+    private fun startRingFx() {
+        if (!test && prefs.b("quiet")) try {
+            if (am.ringerMode == AudioManager.RINGER_MODE_NORMAL) { ringerSaved = AudioManager.RINGER_MODE_NORMAL; am.ringerMode = AudioManager.RINGER_MODE_VIBRATE }
+        } catch (e: Exception) {}
+        if (prefs.b("flip") || prefs.b("shake")) try {
+            val s = getSystemService(SensorManager::class.java)
+            s.registerListener(sl, s.getDefaultSensor(Sensor.TYPE_ACCELEROMETER), SensorManager.SENSOR_DELAY_NORMAL)
+        } catch (e: Exception) {}
+        main.removeCallbacks(escRun)
+        if (prefs.b("escalate")) main.postDelayed(escRun, 14000)
+    }
+
+    private fun stopRingFx() {
+        main.removeCallbacks(escRun)
+        try { getSystemService(SensorManager::class.java).unregisterListener(sl) } catch (e: Exception) {}
+        if (ringerSaved >= 0) {
+            try { if (am.ringerMode == AudioManager.RINGER_MODE_VIBRATE) am.ringerMode = ringerSaved } catch (e: Exception) {}
+            ringerSaved = -1
+        }
+    }
+
+    private fun escalate() {
+        if (!ringing || !prefs.b("escalate")) return
+        if (speaking) { main.postDelayed(escRun, 4000); return }
+        escLevel++
+        if (escLevel > 3) return
+        callMood = "gussa"
+        tpl = pick("ring_gussa")
+        showRing()
+        speak(fmt(tpl)) { startListen() }
+        main.postDelayed(escRun, 14000)
+    }
+
+    private fun silenceRing() {
+        try { am.ringerMode = AudioManager.RINGER_MODE_SILENT } catch (e: Exception) {}
+        main.removeCallbacks(escRun)
+        log("Flip se silent")
     }
 
     private fun autoCut() {
@@ -195,7 +388,8 @@ class CallService : Service() {
     private fun showRing() {
         val line = fmt(tpl)
         val ci = Intent(this, CallScreenActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            .putExtra("name", caller).putExtra("num", number ?: "").putExtra("line", line).putExtra("mood", curMood())
+            .putExtra("name", caller).putExtra("num", number ?: "").putExtra("line", line)
+            .putExtra("mood", curMood()).putExtra("photo", photoFor())
         val fs = PendingIntent.getActivity(this, 1, ci, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         fun act(a: String, c: Int) = PendingIntent.getService(this, c, Intent(this, CallService::class.java).setAction(a), PendingIntent.FLAG_IMMUTABLE)
         val n = Notification.Builder(this, "ring").setSmallIcon(android.R.drawable.sym_call_incoming)
@@ -203,7 +397,7 @@ class CallService : Service() {
             .setFullScreenIntent(fs, true)
             .addAction(android.R.drawable.ic_menu_call, "उठाओ", act(ACT_ANSWER, 2))
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "काटो", act(ACT_CUT, 3)).build()
-        getSystemService(NotificationManager::class.java).notify(2, n)
+        nmgr.notify(2, n)
         removeOverlay()
         if (!Settings.canDrawOverlays(this)) { prefs.put("lasterr", "Overlay permission nahi, isliye call screen chhoti dikhegi"); return }
         val locked = getSystemService(KeyguardManager::class.java).isKeyguardLocked
@@ -211,7 +405,7 @@ class CallService : Service() {
             try { startActivity(ci) } catch (e: Exception) { prefs.put("lasterr", "lockscreen: " + e.message) }
         } else {
             try {
-                val v = Ui.callView(this, prefs, caller, number ?: "", line, curMood(), { answerCall() }, { cutCall() })
+                val v = Ui.callView(this, prefs, caller, number ?: "", line, curMood(), photoFor(), { answerCall() }, { cutCall() })
                 val lp = WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
@@ -230,21 +424,23 @@ class CallService : Service() {
     private fun announce() {
         if (announced) return
         announced = true
-        if (prefs.b("auto") && !test) main.postDelayed({ if (ringing) answerCall(true) }, 2500)
-        else speak(fmt(tpl)) { startListen() }
+        if (prefs.b("auto") && !test) { main.postDelayed({ if (ringing) answerCall(true) }, 2500); return }
+        if (prefs.b("private") && !headset()) { startListen(); return }
+        speak(fmt(tpl) + extraLine()) { startListen() }
     }
 
     fun answerCall(auto: Boolean = false) {
         if (!ringing) return
+        prefs.bump()
         if (test) { speak(fmt(pick("ans_" + curMood()))); endAll(); return }
         try {
             if (granted(Manifest.permission.ANSWER_PHONE_CALLS))
                 getSystemService(TelecomManager::class.java).acceptRingingCall()
         } catch (e: SecurityException) {}
         log(if (auto) "Auto-answer" else "Uthaya")
-        ringing = false; inCall = true; dismissRing()
+        ringing = false; inCall = true; stopRingFx(); dismissRing()
         if (auto) main.postDelayed({
-            try { getSystemService(AudioManager::class.java).isSpeakerphoneOn = true } catch (e: Exception) {}
+            try { am.isSpeakerphoneOn = true } catch (e: Exception) {}
             speak(fmt(prefs.g("greet")))
         }, 1500)
         else speak(fmt(pick("ans_" + curMood())))
@@ -259,8 +455,11 @@ class CallService : Service() {
 
     fun cutCall() {
         if (!ringing && !inCall) return
+        prefs.bump()
+        val wasRinging = ringing
         log("Kaata")
         if (!test) doEnd()
+        if (wasRinging) { autoSms(); notifyCallback() }
         speak(fmt(pick("cut_" + curMood())))
         endAll()
     }
@@ -268,21 +467,51 @@ class CallService : Service() {
     private fun endAll() {
         ringing = false; inCall = false; test = false; number = null; announced = false; callMood = null
         lastEnd = SystemClock.elapsedRealtime()
+        stopRingFx()
         if (!prefs.b("always")) stopListen()
         dismissRing()
     }
 
     private fun dismissRing() {
-        getSystemService(NotificationManager::class.java).cancel(2)
+        nmgr.cancel(2)
         removeOverlay()
         CallScreenActivity.cur?.finish()
     }
 
+    @Suppress("DEPRECATION")
+    private fun smsMgr(): SmsManager =
+        if (Build.VERSION.SDK_INT >= 31) getSystemService(SmsManager::class.java) else SmsManager.getDefault()
+
+    private fun sendSms(num: String, text: String): Boolean {
+        if (!granted(Manifest.permission.SEND_SMS)) { prefs.put("lasterr", "SMS permission nahi"); return false }
+        return try { val s = smsMgr(); s.sendMultipartTextMessage(num, null, s.divideMessage(text), null, null); true }
+        catch (e: Exception) { prefs.put("lasterr", "SMS fail: " + e.message); false }
+    }
+
+    private fun autoSms() {
+        val n = number ?: return
+        if (!prefs.b("autosms") || test || n.filter { it.isDigit() }.length < 7) return
+        val now = System.currentTimeMillis()
+        if (now - (smsSent[n] ?: 0L) < 600000) return
+        smsSent[n] = now
+        if (sendSms(n, prefs.g("sms_active").ifBlank { prefs.g("sms_text") })) log("Auto-SMS bheja")
+    }
+
+    private fun notifyCallback() {
+        val n = number ?: return
+        if (test) return
+        lastMissedNum = n
+        val di = Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(n))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val pi = PendingIntent.getActivity(this, 5, di, PendingIntent.FLAG_IMMUTABLE)
+        nmgr.notify(3, Notification.Builder(this, "info").setSmallIcon(android.R.drawable.sym_call_missed)
+            .setContentTitle("Mimiko: $caller").setContentText(t("वापस कॉल करना है? टैप करो।", "Tap to call back."))
+            .setContentIntent(pi).setAutoCancel(true).build())
+    }
+
     // ---------- voice out ----------
     private fun boostVol() {
-        if (!prefs.b("boost") || savedVol >= 0) return
+        if (!prefs.b("boost") || savedVol >= 0 || headset()) return
         try {
-            val am = getSystemService(AudioManager::class.java)
             savedVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
             am.setStreamVolume(AudioManager.STREAM_MUSIC, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0)
         } catch (e: Exception) {}
@@ -290,7 +519,7 @@ class CallService : Service() {
 
     private fun restoreVol() {
         if (savedVol < 0) return
-        try { getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_MUSIC, savedVol, 0) } catch (e: Exception) {}
+        try { am.setStreamVolume(AudioManager.STREAM_MUSIC, savedVol, 0) } catch (e: Exception) {}
         savedVol = -1
     }
 
@@ -333,22 +562,40 @@ class CallService : Service() {
         }
     }
 
-    // ---------- commands ----------
-    private fun nmgr() = getSystemService(NotificationManager::class.java)
+    // ---------- device actions ----------
+    private fun setDndRaw(on: Boolean): Boolean {
+        val n = nmgr
+        if (!n.isNotificationPolicyAccessGranted) return false
+        if (on && prefs.b("vipdnd")) {
+            n.notificationPolicy = NotificationManager.Policy(
+                NotificationManager.Policy.PRIORITY_CATEGORY_CALLS or NotificationManager.Policy.PRIORITY_CATEGORY_REPEAT_CALLERS or
+                    NotificationManager.Policy.PRIORITY_CATEGORY_ALARMS,
+                NotificationManager.Policy.PRIORITY_SENDERS_STARRED, NotificationManager.Policy.PRIORITY_SENDERS_STARRED)
+            n.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_PRIORITY)
+        } else n.setInterruptionFilter(if (on) NotificationManager.INTERRUPTION_FILTER_NONE else NotificationManager.INTERRUPTION_FILTER_ALL)
+        return true
+    }
 
-    private fun dnd(on: Boolean) {
-        val n = nmgr()
-        if (!n.isNotificationPolicyAccessGranted) {
-            speak(t("DND की permission नहीं मिली। ऐप में DND access दो।", "Do not disturb access is missing.")); return
-        }
-        n.setInterruptionFilter(if (on) NotificationManager.INTERRUPTION_FILTER_NONE else NotificationManager.INTERRUPTION_FILTER_ALL)
-        speak(if (on) t("डू नॉट डिस्टर्ब चालू कर दिया।", "Do not disturb is on.") else t("डू नॉट डिस्टर्ब बंद कर दिया।", "Do not disturb is off."))
+    private fun duration(x: String): Long? {
+        val m = Regex("(\\d+)\\s*(second|sec|सेकंड|सेकेंड|minute|min|मिनट|hour|hr|घंटे|घंटा|ghante|ghanta)").find(x) ?: return null
+        val n = m.groupValues[1].toLong(); val u = m.groupValues[2]
+        return when { u.startsWith("s") || u.startsWith("से") -> n; u.startsWith("m") || u.startsWith("मि") -> n * 60; else -> n * 3600 }
+    }
+
+    private fun fmtDur(s: Long): String = if (s >= 3600) "${s / 3600} " + t("घंटे", "hours") else if (s >= 60) "${s / 60} " + t("मिनट", "minutes") else "$s " + t("सेकंड", "seconds")
+
+    private fun dnd(on: Boolean, x: String = "") {
+        if (!setDndRaw(on)) { speak(t("DND की permission नहीं मिली। ऐप में DND access दो।", "Do not disturb access is missing.")); return }
+        val d = if (on) duration(x) else null
+        prefs.put("dnd_until", if (d != null) (System.currentTimeMillis() + d * 1000).toString() else "0")
+        speak(if (!on) t("डू नॉट डिस्टर्ब बंद कर दिया।", "Do not disturb is off.")
+        else if (d != null) t("${fmtDur(d)} के लिए डू नॉट डिस्टर्ब चालू।", "Do not disturb on for ${fmtDur(d)}.")
+        else t("डू नॉट डिस्टर्ब चालू कर दिया।", "Do not disturb is on."))
     }
 
     private fun ringer(mode: Int, hi: String, en: String) {
         try {
-            val am = getSystemService(AudioManager::class.java)
-            if (mode == AudioManager.RINGER_MODE_SILENT && !nmgr().isNotificationPolicyAccessGranted) {
+            if (mode == AudioManager.RINGER_MODE_SILENT && !nmgr.isNotificationPolicyAccessGranted) {
                 am.ringerMode = AudioManager.RINGER_MODE_VIBRATE
                 speak(t("साइलेंट के लिए DND access चाहिए, अभी वाइब्रेट पर कर दिया।", "I need Do not disturb access for silent. Set to vibrate.")); return
             }
@@ -357,32 +604,288 @@ class CallService : Service() {
         } catch (e: SecurityException) { speak(t("फोन ने मना कर दिया, DND access दो।", "Phone refused. Give Do not disturb access.")) }
     }
 
+    private fun mode(m: String) {
+        try {
+            when (m) {
+                "sleep" -> { setDndRaw(true); prefs.putB("autosms", false) }
+                "study" -> { setDndRaw(true); prefs.putB("autosms", true); prefs.put("sms_active", prefs.g("sms_study")) }
+                "game" -> am.ringerMode = AudioManager.RINGER_MODE_VIBRATE
+                "meet" -> { am.ringerMode = AudioManager.RINGER_MODE_VIBRATE; prefs.putB("autosms", true); prefs.put("sms_active", prefs.g("sms_meet")) }
+                "drive" -> { prefs.putB("autosms", true); prefs.put("sms_active", prefs.g("sms_drive")); prefs.putB("readmsg", true); prefs.putB("boost", true) }
+                else -> { setDndRaw(false); am.ringerMode = AudioManager.RINGER_MODE_NORMAL; prefs.putB("autosms", false); prefs.put("sms_active", ""); prefs.putB("readmsg", false) }
+            }
+        } catch (e: SecurityException) {}
+        val (hi, en) = when (m) {
+            "sleep" -> "स्लीप" to "Sleep"; "study" -> "स्टडी" to "Study"; "game" -> "गेमिंग" to "Gaming"
+            "meet" -> "मीटिंग" to "Meeting"; "drive" -> "ड्राइविंग" to "Driving"; else -> "नॉर्मल" to "Normal"
+        }
+        speak(t("$hi मोड चालू।", "$en mode on."))
+    }
+
+    private fun torch(on: Boolean) {
+        try {
+            val cm = getSystemService(CameraManager::class.java)
+            val id = cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
+            if (id == null) { speak(t("इस फोन में टॉर्च नहीं मिली।", "No flashlight found.")); return }
+            cm.setTorchMode(id, on); torchOn = on
+            speak(if (on) t("टॉर्च चालू।", "Torch on.") else t("टॉर्च बंद।", "Torch off."))
+        } catch (e: Exception) { prefs.put("lasterr", "torch: " + e.message) }
+    }
+
+    private fun volume(up: Boolean) {
+        repeat(2) { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, if (up) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI) }
+        speak(if (up) t("आवाज बढ़ा दी।", "Volume up.") else t("आवाज कम कर दी।", "Volume down."))
+    }
+
+    private fun mediaKey(code: Int) {
+        am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code)); am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+    }
+
+    private val alias = listOf("व्हाट्सएप" to "whatsapp", "व्हाट्सऐप" to "whatsapp", "यूट्यूब" to "youtube", "इंस्टाग्राम" to "instagram",
+        "कैमरा" to "camera", "क्रोम" to "chrome", "मैप्स" to "maps", "सेटिंग्स" to "settings", "सेटिंग" to "settings", "गैलरी" to "gallery",
+        "फोटो" to "photos", "स्पॉटिफाई" to "spotify", "फेसबुक" to "facebook", "टेलीग्राम" to "telegram", "जीमेल" to "gmail", "कैलकुलेटर" to "calculator")
+
+    private fun openApp(x: String) {
+        var q = x.lowercase()
+        for ((a, b) in alias) q = q.replace(a, b)
+        val pm = packageManager
+        val li = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+        val hit = li.firstOrNull { val l = it.loadLabel(pm).toString().lowercase(); l.length >= 3 && q.contains(l) }
+        val launch = hit?.let { pm.getLaunchIntentForPackage(it.activityInfo.packageName) }
+        if (launch == null) { speak(t("ऐप नहीं मिला।", "App not found.")); return }
+        try { startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); speak(t("खोल रही हूँ।", "Opening it.")) }
+        catch (e: Exception) { prefs.put("lasterr", "app open: " + e.message) }
+    }
+
+    private fun setTimer(x: String) {
+        val d = duration(x)
+        if (d == null) { speak(t("कितने मिनट का टाइमर? जैसे 10 मिनट का टाइमर बोलो।", "For how long? Say, ten minute timer.")); return }
+        try {
+            startActivity(Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, d.toInt())
+                .putExtra(AlarmClock.EXTRA_SKIP_UI, true).putExtra(AlarmClock.EXTRA_MESSAGE, "Mimiko").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            speak(t("${fmtDur(d)} का टाइमर लगा दिया।", "Timer set for ${fmtDur(d)}."))
+        } catch (e: Exception) { prefs.put("lasterr", "timer: " + e.message) }
+    }
+
+    private fun setAlarm(x: String) {
+        val m = Regex("(\\d{1,2})(?::(\\d{2}))?").find(x)
+        if (m == null) { speak(t("कितने बजे का अलार्म? जैसे 6 बजे का अलार्म बोलो।", "What time? Say, alarm at six.")); return }
+        var h = m.groupValues[1].toInt(); val mi = m.groupValues[2].ifEmpty { "0" }.toInt()
+        val pmWord = listOf("pm", "शाम", "रात", "evening", "night", "दोपहर", "afternoon").any { x.contains(it) }
+        if (pmWord && h < 12) h += 12
+        if (h > 23) return
+        try {
+            startActivity(Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, h).putExtra(AlarmClock.EXTRA_MINUTES, mi)
+                .putExtra(AlarmClock.EXTRA_MESSAGE, "Mimiko").putExtra(AlarmClock.EXTRA_SKIP_UI, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            speak(t("$h बजकर $mi मिनट का अलार्म लगा दिया।", "Alarm set for $h:${"%02d".format(mi)}."))
+        } catch (e: Exception) { prefs.put("lasterr", "alarm: " + e.message) }
+    }
+
+    private fun findOn() {
+        try {
+            am.setStreamVolume(AudioManager.STREAM_ALARM, am.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0)
+            val r = RingtoneManager.getRingtone(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM))
+            r.audioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()
+            if (Build.VERSION.SDK_INT >= 28) r.isLooping = true
+            r.play(); finder = r
+            val pi = PendingIntent.getService(this, 6, Intent(this, CallService::class.java).setAction(ACT_FINDSTOP), PendingIntent.FLAG_IMMUTABLE)
+            nmgr.notify(4, Notification.Builder(this, "info").setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
+                .setContentTitle("Mimiko: phone yahan hai!").setContentIntent(pi).setAutoCancel(true)
+                .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Band karo", pi).build())
+            main.postDelayed({ findOff() }, 60000)
+        } catch (e: Exception) { prefs.put("lasterr", "find: " + e.message) }
+    }
+
+    private fun findOff() {
+        try { finder?.stop() } catch (e: Exception) {}
+        finder = null; nmgr.cancel(4)
+    }
+
+    private fun nameFrom(x: String, vararg lists: String): String {
+        var s = " " + x.lowercase() + " "
+        for (w in prefs.g("wake_words").split(",")) if (w.isNotBlank()) s = s.replace(w.trim().lowercase(), " ")
+        for (l in lists) for (w in l.split(",")) if (w.isNotBlank()) s = s.replace(w.trim().lowercase(), " ")
+        for (w in listOf(" ko ", " को ", " ke ", " के ", " to ", " please ")) s = s.replace(w, " ")
+        return s.replace(Regex("\\s+"), " ").trim()
+    }
+
+    private fun dial(num: String) {
+        val u = Uri.parse("tel:" + Uri.encode(num))
+        try { startActivity(Intent(if (granted(Manifest.permission.CALL_PHONE)) Intent.ACTION_CALL else Intent.ACTION_DIAL, u).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        catch (e: Exception) { prefs.put("lasterr", "dial: " + e.message) }
+    }
+
+    private fun callByName(x: String) {
+        val name = nameFrom(x, prefs.g("cmd_call"))
+        val n = numberOf(name)
+        if (n == null) { speak(t("$name का नंबर नहीं मिला।", "Could not find a number for $name.")); return }
+        speak(t("$name को कॉल लगा रही हूँ।", "Calling $name.")); dial(n)
+    }
+
+    private fun smsByVoice(x: String) {
+        val kw = kwOf(x, prefs.g("cmd_sms"))
+        val idx = if (kw != null) x.indexOf(kw) else -1
+        val name = if (idx >= 0) nameFrom(x.substring(0, idx)) else ""
+        val msg = if (idx >= 0) x.substring(idx + kw!!.length).trim() else ""
+        if (name.isBlank() || msg.isBlank()) { speak(t("किसे और क्या मैसेज भेजना है? पूरा बोलो, जैसे राहुल को मैसेज भेजो घर आ रहा हूँ।", "Say it fully: message Rahul, I am coming home.")); return }
+        val n = numberOf(name)
+        if (n == null) { speak(t("$name का नंबर नहीं मिला।", "Could not find $name.")); return }
+        if (sendSms(n, msg)) speak(t("$name को मैसेज भेज दिया: $msg", "Message sent to $name: $msg"))
+        else speak(t("मैसेज नहीं गया, SMS permission देखो।", "Message failed. Check SMS permission."))
+    }
+
+    private fun callBack() {
+        val n = lastMissedNum
+        if (n == null) { speak(t("कोई मिस्ड कॉल नहीं है।", "There is no missed call.")); return }
+        speak(t("वापस कॉल लगा रही हूँ।", "Calling back.")); dial(n)
+    }
+
+    private fun sos() {
+        val nums = prefs.g("sos_numbers").split(",").map { it.trim() }.filter { it.isNotBlank() }
+        if (nums.isEmpty()) { speak(t("इमरजेंसी नंबर सेट नहीं है। ऐप में डालो।", "No emergency numbers set.")); return }
+        var loc = ""
+        if (granted(Manifest.permission.ACCESS_FINE_LOCATION)) try {
+            val lm = getSystemService(LocationManager::class.java)
+            val l = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+                .mapNotNull { try { lm.getLastKnownLocation(it) } catch (e: Exception) { null } }.maxByOrNull { it.time }
+            if (l != null) loc = " https://maps.google.com/?q=${l.latitude},${l.longitude}"
+        } catch (e: Exception) {}
+        val ok = nums.count { sendSms(it, prefs.g("sos_text") + loc) }
+        log("SOS bheja ($ok)")
+        speak(if (ok > 0) t("इमरजेंसी मैसेज भेज दिया।", "Emergency message sent.") else t("मैसेज नहीं गया, SMS permission देखो।", "Could not send. Check SMS permission."))
+    }
+
+    private fun birthdays(): List<String> {
+        if (!granted(Manifest.permission.READ_CONTACTS)) return listOf()
+        val out = ArrayList<String>()
+        val c = Calendar.getInstance()
+        val md = "%02d-%02d".format(c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH))
+        try {
+            contentResolver.query(ContactsContract.Data.CONTENT_URI,
+                arrayOf(ContactsContract.Data.DISPLAY_NAME, ContactsContract.CommonDataKinds.Event.START_DATE),
+                ContactsContract.Data.MIMETYPE + "=? AND " + ContactsContract.CommonDataKinds.Event.TYPE + "=?",
+                arrayOf(ContactsContract.CommonDataKinds.Event.CONTENT_ITEM_TYPE, ContactsContract.CommonDataKinds.Event.TYPE_BIRTHDAY.toString()), null)?.use { cur ->
+                while (cur.moveToNext()) { val d = cur.getString(1) ?: continue; if (d.endsWith(md)) out.add(cur.getString(0) ?: "") }
+            }
+        } catch (e: Exception) {}
+        return out
+    }
+
+    private fun events(): List<String> {
+        if (!granted(Manifest.permission.READ_CALENDAR)) return listOf()
+        val out = ArrayList<String>()
+        try {
+            val s = Calendar.getInstance(); s.set(Calendar.HOUR_OF_DAY, 0); s.set(Calendar.MINUTE, 0)
+            val b = s.timeInMillis
+            val u = CalendarContract.Instances.CONTENT_URI.buildUpon()
+            ContentUris.appendId(u, b); ContentUris.appendId(u, b + 86400000L)
+            contentResolver.query(u.build(), arrayOf(CalendarContract.Instances.TITLE), null, null, CalendarContract.Instances.BEGIN + " ASC")?.use {
+                while (it.moveToNext() && out.size < 3) out.add(it.getString(0) ?: "")
+            }
+        } catch (e: Exception) {}
+        return out
+    }
+
+    private fun battery(): Int = try { getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) } catch (e: Exception) { -1 }
+
+    private fun briefing() {
+        val tm = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
+        val ev = events(); val bd = birthdays()
+        var s = t("नमस्ते ${prefs.g("owner")}। अभी $tm हुए हैं। बैटरी ${battery()} प्रतिशत है।", "Hello ${prefs.g("owner")}. It is $tm. Battery is ${battery()} percent.")
+        s += if (ev.isEmpty()) " " + t("आज कैलेंडर में कुछ नहीं है।", "Nothing on your calendar today.")
+        else " " + t("आज के कार्यक्रम: ", "Today: ") + ev.joinToString(", ")
+        if (bd.isNotEmpty()) s += " " + t("आज ${bd.joinToString(" और ")} का जन्मदिन है।", "Birthday today: ${bd.joinToString(" and ")}.")
+        speak(s)
+    }
+
+    private fun poll() {
+        val until = prefs.g("dnd_until").toLongOrNull() ?: 0L
+        if (until > 0 && System.currentTimeMillis() >= until) { prefs.put("dnd_until", "0"); setDndRaw(false) }
+        val c = Calendar.getInstance()
+        if (prefs.b("sch_on")) {
+            fun mins(s: String): Int { val p = s.split(":"); return (p.getOrNull(0)?.trim()?.toIntOrNull() ?: 0) * 60 + (p.getOrNull(1)?.trim()?.toIntOrNull() ?: 0) }
+            val now = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
+            val a = mins(prefs.g("sch_from")); val b = mins(prefs.g("sch_to"))
+            val inWin = if (a <= b) now in a until b else (now >= a || now < b)
+            if (inWin && !prefs.b("sch_applied")) { prefs.putB("sch_applied", true); setDndRaw(true) }
+            else if (!inWin && prefs.b("sch_applied")) { prefs.putB("sch_applied", false); setDndRaw(false) }
+        }
+        val day = SimpleDateFormat("yyyyMMdd", Locale.getDefault()).format(Date())
+        if (c.get(Calendar.HOUR_OF_DAY) >= 9 && prefs.g("bday_day") != day) {
+            prefs.put("bday_day", day)
+            val bd = birthdays()
+            if (bd.isNotEmpty()) nmgr.notify(7, Notification.Builder(this, "info").setSmallIcon(android.R.drawable.btn_star_big_on)
+                .setContentTitle("🎂 Mimiko").setContentText(t("आज ${bd.joinToString(", ")} का जन्मदिन है!", "Birthday today: ${bd.joinToString(", ")}")).build())
+        }
+    }
+
+    // ---------- commands ----------
     private fun command(x: String): Boolean {
         val now = SystemClock.elapsedRealtime()
         if (now - lastCmd < 2500) return false
         val busy = ringing || inCall
+        val wk = has(x, prefs.g("wake_words"))
+        fun c(k: String) = has(x, prefs.g(k))
         val ok: Boolean = when {
-            has(x, prefs.g("cmd_autocut_off")) -> { prefs.putB("autocut", false); speak(t("ठीक है, ऑटो कट बंद।", "Auto cut is off.")); true }
-            has(x, prefs.g("cmd_autocut_on")) -> { prefs.putB("autocut", true); speak(t("ऑटो कट चालू। अब हर कॉल अपने आप कटेगी।", "Auto cut is on. Every call will be declined.")); true }
-            has(x, prefs.g("cmd_dnd_off")) -> { dnd(false); true }
-            has(x, prefs.g("cmd_dnd_on")) -> { dnd(true); true }
-            has(x, prefs.g("cmd_vibrate")) -> { ringer(AudioManager.RINGER_MODE_VIBRATE, "फोन वाइब्रेट पर कर दिया।", "Phone set to vibrate."); true }
-            has(x, prefs.g("cmd_silent")) -> { ringer(AudioManager.RINGER_MODE_SILENT, "फोन साइलेंट कर दिया।", "Phone is silent now."); true }
-            has(x, prefs.g("cmd_normal")) -> { ringer(AudioManager.RINGER_MODE_NORMAL, "रिंग चालू कर दी।", "Ringer is back on."); true }
-            has(x, prefs.g("cmd_time")) -> {
+            finder != null && c("cmd_find_stop") -> { findOff(); speak(t("ठीक है, बंद कर दिया।", "Okay, stopped.")); true }
+            c("cmd_autocut_off") -> { prefs.putB("autocut", false); speak(t("ठीक है, ऑटो कट बंद।", "Auto cut is off.")); true }
+            c("cmd_autocut_on") -> { prefs.putB("autocut", true); speak(t("ऑटो कट चालू। अब हर कॉल अपने आप कटेगी।", "Auto cut is on. Every call will be declined.")); true }
+            c("cmd_dnd_off") -> { dnd(false); true }
+            c("cmd_dnd_on") -> { dnd(true, x); true }
+            c("cmd_mode_normal") -> { mode("normal"); true }
+            c("cmd_mode_sleep") -> { mode("sleep"); true }
+            c("cmd_mode_study") -> { mode("study"); true }
+            c("cmd_mode_game") -> { mode("game"); true }
+            c("cmd_mode_meet") -> { mode("meet"); true }
+            c("cmd_mode_drive") -> { mode("drive"); true }
+            c("cmd_torch_off") -> { torch(false); true }
+            c("cmd_torch_on") -> { torch(true); true }
+            c("cmd_vol_down") -> { volume(false); true }
+            c("cmd_vol_up") -> { volume(true); true }
+            c("cmd_next") -> { mediaKey(KeyEvent.KEYCODE_MEDIA_NEXT); true }
+            c("cmd_prev") -> { mediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS); true }
+            c("cmd_music") -> { mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); true }
+            c("cmd_timer") -> { setTimer(x); true }
+            c("cmd_alarm") -> { setAlarm(x); true }
+            c("cmd_open") -> { openApp(x); true }
+            c("cmd_vibrate") -> { ringer(AudioManager.RINGER_MODE_VIBRATE, "फोन वाइब्रेट पर कर दिया।", "Phone set to vibrate."); true }
+            c("cmd_silent") -> { ringer(AudioManager.RINGER_MODE_SILENT, "फोन साइलेंट कर दिया।", "Phone is silent now."); true }
+            c("cmd_normal") -> { ringer(AudioManager.RINGER_MODE_NORMAL, "रिंग चालू कर दी।", "Ringer is back on."); true }
+            inCall && c("cmd_speaker_off") -> { try { am.isSpeakerphoneOn = false } catch (e: Exception) {}; speak(t("स्पीकर बंद।", "Speaker off.")); true }
+            inCall && c("cmd_speaker_on") -> { try { am.isSpeakerphoneOn = true } catch (e: Exception) {}; speak(t("स्पीकर चालू।", "Speaker on.")); true }
+            inCall && c("cmd_mic_unmute") -> { try { am.isMicrophoneMute = false } catch (e: Exception) {}; speak(t("माइक चालू।", "Mic is on.")); true }
+            inCall && c("cmd_mic_mute") -> { try { am.isMicrophoneMute = true } catch (e: Exception) {}; speak(t("माइक म्यूट।", "Mic muted.")); true }
+            c("cmd_time") -> {
                 val tm = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
                 speak(t("अभी $tm हुए हैं।", "It is $tm.")); true
             }
-            has(x, prefs.g("cmd_battery")) -> {
-                val b = try { getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) } catch (e: Exception) { -1 }
-                speak(t("बैटरी $b प्रतिशत है।", "Battery is at $b percent.")); true
+            c("cmd_battery") -> { val b = battery(); speak(t("बैटरी $b प्रतिशत है।", "Battery is at $b percent.")); true }
+            c("cmd_briefing") -> { briefing(); true }
+            c("cmd_birthday") -> {
+                val bd = birthdays()
+                speak(if (bd.isEmpty()) t("आज किसी का जन्मदिन नहीं है।", "No birthdays today.") else t("आज ${bd.joinToString(" और ")} का जन्मदिन है।", "Birthday today: ${bd.joinToString(" and ")}.")); true
             }
-            has(x, prefs.g("cmd_repeat")) -> { speak(lastSpoken); true }
-            busy && has(x, prefs.g("cut")) -> { cutCall(); true }
-            ringing && has(x, prefs.g("ans")) -> { answerCall(); true }
+            c("cmd_repeat") -> { speak(lastSpoken); true }
+            c("cmd_find") -> { findOn(); true }
+            c("cmd_notes_read") -> {
+                val n = prefs.notes().takeLast(5)
+                speak(if (n.isEmpty()) t("कोई नोट नहीं है।", "You have no notes.") else t("तुम्हारे नोट्स: ", "Your notes: ") + n.joinToString(". ")); true
+            }
+            c("cmd_note") -> {
+                val kw = kwOf(x, prefs.g("cmd_note"))
+                val txt = if (kw != null) x.substring(x.indexOf(kw) + kw.length).trim() else ""
+                if (txt.isBlank()) speak(t("क्या नोट करूँ?", "What should I note?")) else { prefs.addNote(txt); speak(t("नोट कर लिया।", "Noted.")) }
+                true
+            }
+            c("cmd_callback") -> { callBack(); true }
+            c("cmd_sms") -> { smsByVoice(x); true }
+            c("cmd_call") -> { callByName(x); true }
+            wk && c("cmd_sos") -> { sos(); true }
+            busy && c("cut") -> { cutCall(); true }
+            ringing && c("ans") -> { answerCall(); true }
             else -> false
         }
-        if (ok) lastCmd = now
+        if (ok) { lastCmd = now; prefs.bump() }
         return ok
     }
 
@@ -406,39 +909,55 @@ class CallService : Service() {
     }
 
     // ---------- voice in ----------
-    private fun again() { if (active()) main.postDelayed({ startListen() }, 600) }
+    private val listener = object : RecognitionListener {
+        override fun onResults(b: Bundle?) {
+            val l = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+            if (l != null && l.isNotEmpty()) { prefs.put("lastheard", l[0]); handle(l, true) }
+            again(300)
+        }
+        override fun onPartialResults(b: Bundle?) {
+            val l = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+            if (l != null && l.isNotEmpty()) handle(l, false)
+        }
+        override fun onError(e: Int) {
+            if (e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) { prefs.put("lasterr", "Mic permission nahi"); return }
+            val benign = e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+            if (!benign) prefs.put("lasterr", "Mic/STT error code $e")
+            if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || e == SpeechRecognizer.ERROR_CLIENT) {
+                try { sr?.destroy() } catch (x: Exception) {}
+                sr = null; again(1500)
+            } else again(if (benign) 300 else 1500)
+        }
+        override fun onReadyForSpeech(p: Bundle?) {}
+        override fun onBeginningOfSpeech() {}
+        override fun onRmsChanged(v: Float) {}
+        override fun onBufferReceived(b: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onEvent(t: Int, p: Bundle?) {}
+    }
+
+    private fun again(ms: Long) { if (active()) main.postDelayed({ startListen() }, ms) }
 
     private fun startListen() {
         if (!active() || speaking || !granted(Manifest.permission.RECORD_AUDIO)) return
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) { prefs.put("lasterr", "Speech recognition service nahi mili"); return }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) { prefs.put("lasterr", "Speech service nahi mili (Google app update karo)"); return }
         main.post {
-            try { sr?.destroy() } catch (e: Exception) {}
-            val r = SpeechRecognizer.createSpeechRecognizer(this)
-            sr = r
-            r.setRecognitionListener(object : RecognitionListener {
-                override fun onResults(b: Bundle?) {
-                    b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.let { handle(it, true) }; again()
-                }
-                override fun onPartialResults(b: Bundle?) {
-                    b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.let { handle(it, false) }
-                }
-                override fun onError(e: Int) { again() }
-                override fun onReadyForSpeech(p: Bundle?) {}
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(v: Float) {}
-                override fun onBufferReceived(b: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onEvent(t: Int, p: Bundle?) {}
-            })
-            r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.g("lang"))
-                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-                .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
-                .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L))
+            try {
+                var r = sr
+                if (r == null) { r = SpeechRecognizer.createSpeechRecognizer(this); r.setRecognitionListener(listener); sr = r } else r.cancel()
+                r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, prefs.g("lang"))
+                    .putExtra("android.speech.extra.ADDITIONAL_LANGUAGES", arrayOf(prefs.g("lang2")))
+                    .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+                    .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 8)
+                    .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, prefs.b("offline"))
+                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2500L)
+                    .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000L))
+            } catch (e: Exception) { prefs.put("lasterr", "STT start: " + e.message); sr = null }
         }
     }
 
-    private fun stopListen() { main.post { try { sr?.destroy() } catch (e: Exception) {}; sr = null } }
+    private fun stopListen() { main.post { try { sr?.cancel() } catch (e: Exception) {} } }
 }
