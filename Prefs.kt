@@ -139,7 +139,47 @@ class Prefs(c: Context) {
                 "ミミコ,みみこ,mimiko,ミミ子",
                 listOf("{owner}さん、{caller}から電話です。出ますか？それとも切りますか？", "はい、出ますね。", "はい、切りました。"),
                 listOf("{owner}！{caller}から電話だよ！早く決めて！", "もう！出るよ！次は早くしてね。", "切ったよ！こんな電話は出ちゃダメ。"),
-                listOf("{owner}、{caller}から電話だ。出るか、切るか。", "分かった。出る。", "通話を終了した。"))
+                listOf("{owner}、{caller}から電話だ。出るか、切るか。", "分かった。出る。", "通話を終了した。")),
+            Pack("mr", "Marathi मराठी", "mr-IN", "mr-IN", "कट,कट कर,cut,बंद,काट", "उचल,उचला,उचलू,answer,पिक,receive", "मिमिको,मीमीको,mimiko,मिमी को",
+                listOf("{owner}, {caller} चा कॉल येत आहे. उचलू की कट करू?", "ठीक आहे, उचलते.", "ठीक आहे, कट केला."),
+                listOf("{owner}! {caller} चा कॉल वाजतोय, कधीपासून! पटकन सांग, उचलू की नाही!", "हो हो, उचलते आहे! पुढच्या वेळी लवकर सांग.", "कट केला! अशा लोकांचे कॉल उचलू नकोस."),
+                listOf("ए {owner}, {caller} चा फोन आलाय. उचलू की कट करू?", "चल, उचलला.", "कट केला, टेन्शन नको.")),
+            Pack("gu", "Gujarati ગુજરાતી", "gu-IN", "gu-IN", "કટ,કાપ,cut,બંધ", "ઉપાડ,ઉપાડો,answer,receive", "મિમિકો,mimiko",
+                listOf("{owner}, {caller} નો કોલ આવી રહ્યો છે. ઉપાડું કે કાપી દઉં?", "ઠીક છે, હમણાં ઉપાડું છું.", "ઠીક છે, કાપી દીધો."),
+                listOf("{owner}! {caller} નો કોલ વાગે છે, ક્યારનો! જલ્દી કહો, ઉપાડું કે નહીં!", "હા હા, ઉપાડું છું! આગલી વાર જલ્દી કહેજો.", "કાપી દીધો! આવા લોકોના કોલ ઉપાડશો નહીં."),
+                listOf("એય {owner}, {caller} નો ફોન આવ્યો છે. ઉપાડું કે કાપું?", "ચાલ, ઉપાડ્યો.", "કાપી નાખ્યો, ટેન્શન નહીં.")),
+            Pack("bn", "Bengali বাংলা", "bn-IN", "bn-IN", "কাট,কেটে দাও,cut,বন্ধ", "ধরো,ধর,answer,receive,তোলো", "মিমিকো,mimiko",
+                listOf("{owner}, {caller} এর কল আসছে। ধরব নাকি কেটে দেব?", "ঠিক আছে, এখনই ধরছি।", "ঠিক আছে, কেটে দিলাম।"),
+                listOf("{owner}! {caller} এর কল বাজছে, কখন থেকে! তাড়াতাড়ি বলো, ধরব নাকি না!", "হ্যাঁ হ্যাঁ, ধরছি! পরেরবার তাড়াতাড়ি বোলো।", "কেটে দিলাম! এরকম লোকের কল ধোরো না।"),
+                listOf("এই {owner}, {caller} ফোন করেছে। ধরব, না কাটব?", "চল, ধরলাম।", "কেটে দিলাম, চিন্তা নেই।")),
+            Pack("ta", "Tamil தமிழ்", "ta-IN", "ta-IN", "கட்,கட் பண்ணு,cut,நிறுத்து", "எடு,எடுங்க,answer,receive,pick", "மிமிகோ,mimiko",
+                listOf("{owner}, {caller} அழைக்கிறார். எடுக்கட்டுமா, கட் பண்ணட்டுமா?", "சரி, இப்போது எடுக்கிறேன்.", "சரி, கட் பண்ணிட்டேன்."),
+                listOf("{owner}! {caller} எவ்வளவு நேரமா அழைக்கிறார்! சீக்கிரம் சொல்லு, எடுக்கணுமா வேண்டாமா!", "சரி சரி, எடுக்கிறேன்! அடுத்த முறை சீக்கிரம் சொல்லு.", "கட் பண்ணிட்டேன்! இப்படிப்பட்டவங்க அழைப்பை எடுக்காதே."),
+                listOf("ஏய் {owner}, {caller} போன் பண்றாங்க. எடுக்கவா, கட் பண்ணவா?", "சரி, எடுத்தாச்சு.", "கட் பண்ணிட்டேன், கவலை வேண்டாம்.")),
+            Pack("te", "Telugu తెలుగు", "te-IN", "te-IN", "కట్,కట్ చెయ్యి,cut,ఆపు", "ఎత్తు,ఆన్సర్,answer,receive,pick", "మిమికో,mimiko",
+                listOf("{owner}, {caller} కాల్ చేస్తున్నారు. ఎత్తనా లేక కట్ చేయనా?", "సరే, ఇప్పుడే ఎత్తుతున్నాను.", "సరే, కట్ చేశాను."),
+                listOf("{owner}! {caller} ఎప్పటి నుంచో కాల్ చేస్తున్నారు! త్వరగా చెప్పు, ఎత్తనా వద్దా!", "సరే సరే, ఎత్తుతున్నా! ఈసారి త్వరగా చెప్పు.", "కట్ చేశాను! ఇలాంటి వాళ్ళ కాల్స్ ఎత్తకు."),
+                listOf("ఏయ్ {owner}, {caller} ఫోన్ చేశారు. ఎత్తనా, కట్ చేయనా?", "సరే, ఎత్తాను.", "కట్ చేశాను, టెన్షన్ వద్దు.")),
+            Pack("pa", "Punjabi ਪੰਜਾਬੀ", "pa-IN", "pa-IN", "ਕੱਟ,ਕੱਟ ਦਿਓ,cut,ਬੰਦ", "ਚੁੱਕ,ਚੁੱਕੋ,answer,receive,pick", "ਮਿਮਿਕੋ,mimiko",
+                listOf("{owner}, {caller} ਦਾ ਕਾਲ ਆ ਰਿਹਾ ਹੈ। ਚੁੱਕਾਂ ਜਾਂ ਕੱਟ ਦੇਵਾਂ?", "ਠੀਕ ਹੈ, ਹੁਣੇ ਚੁੱਕਦੀ ਹਾਂ।", "ਠੀਕ ਹੈ, ਕੱਟ ਦਿੱਤਾ।"),
+                listOf("{owner}! {caller} ਦਾ ਕਾਲ ਵੱਜ ਰਿਹਾ ਹੈ, ਕਦੋਂ ਦਾ! ਛੇਤੀ ਦੱਸੋ, ਚੁੱਕਾਂ ਜਾਂ ਨਹੀਂ!", "ਹਾਂ ਹਾਂ, ਚੁੱਕਦੀ ਹਾਂ! ਅਗਲੀ ਵਾਰ ਛੇਤੀ ਦੱਸੀਂ।", "ਕੱਟ ਦਿੱਤਾ! ਇਹੋ ਜਿਹੇ ਲੋਕਾਂ ਦਾ ਕਾਲ ਨਾ ਚੁੱਕੀਂ।"),
+                listOf("ਓਏ {owner}, {caller} ਦਾ ਫ਼ੋਨ ਆਇਆ ਹੈ। ਚੁੱਕਾਂ ਕਿ ਕੱਟਾਂ?", "ਚੱਲ, ਚੁੱਕ ਲਿਆ।", "ਕੱਟ ਦਿੱਤਾ, ਟੈਨਸ਼ਨ ਨਾ ਲੈ।")),
+            Pack("es", "Spanish Español", "es-ES", "es-ES", "corta,cortar,colgar,cuelga,cut,rechaza", "contesta,contestar,responde,atiende,answer", "mimiko,mimico,mimi ko",
+                listOf("{owner}, {caller} te está llamando. ¿Contesto o corto?", "Vale, contesto ahora.", "Vale, llamada cortada."),
+                listOf("¡{owner}! ¡{caller} lleva rato llamando! ¡Rápido, dime si contesto o no!", "¡Vale, vale, contesto! La próxima vez dímelo antes.", "¡Cortada! No contestes a gente así."),
+                listOf("Eh {owner}, {caller} está llamando. ¿Contesto o corto?", "Venga, contesto.", "Hecho, llamada cortada.")),
+            Pack("fr", "French Français", "fr-FR", "fr-FR", "coupe,couper,raccroche,raccrocher,refuse,cut", "décroche,décrocher,réponds,répondre,answer", "mimiko,mimico,mimi ko",
+                listOf("{owner}, {caller} t'appelle. Je décroche ou je raccroche ?", "D'accord, je décroche.", "D'accord, appel coupé."),
+                listOf("{owner} ! {caller} appelle depuis tout à l'heure ! Dis vite, je décroche ou pas !", "Oui oui, je décroche ! La prochaine fois, réponds plus vite.", "Coupé ! Ne réponds pas à ces gens-là."),
+                listOf("Eh {owner}, {caller} appelle. Je décroche ou je coupe ?", "Allez, je décroche.", "Fait, appel refusé.")),
+            Pack("ko", "Korean 한국어", "ko-KR", "ko-KR", "끊어,끊어줘,끊어요,cut", "받아,받아줘,받아요,answer", "미미코,mimiko",
+                listOf("{owner}님, {caller}에게서 전화가 와요. 받을까요, 끊을까요?", "네, 지금 받을게요.", "네, 끊었어요."),
+                listOf("{owner}! {caller} 전화가 계속 오잖아요! 빨리 말해요, 받을까요 말까요!", "알았어요, 받을게요! 다음엔 빨리 말해요.", "끊었어요! 이런 전화는 받지 마세요."),
+                listOf("{owner}, {caller}한테 전화 왔어. 받을까, 끊을까?", "알았어, 받을게.", "끊었어, 걱정 마.")),
+            Pack("ar", "Arabic العربية", "ar-SA", "ar-SA", "اقطع,اقفل,رفض,cut,أنهِ", "رد,أجب,answer,receive", "ميميكو,mimiko",
+                listOf("{owner}، {caller} يتصل بك. هل أرد أم أرفض؟", "حسنًا، سأرد الآن.", "حسنًا، تم إنهاء المكالمة."),
+                listOf("{owner}! {caller} يتصل منذ وقت طويل! قل بسرعة، هل أرد أم لا!", "حسنًا حسنًا، سأرد! في المرة القادمة قل بسرعة.", "تم القطع! لا ترد على أمثال هؤلاء."),
+                listOf("يا {owner}، {caller} يتصل. أرد أم أقطع؟", "حسنًا، رددت.", "تم، قطعت المكالمة."))
         )
 
         val THEMES = linkedMapOf(
@@ -151,7 +191,7 @@ class Prefs(c: Context) {
 
         val LANGS = linkedMapOf("Hindi" to "hi-IN", "English (India)" to "en-IN", "English (US)" to "en-US", "Marathi" to "mr-IN",
             "Gujarati" to "gu-IN", "Bengali" to "bn-IN", "Tamil" to "ta-IN", "Telugu" to "te-IN", "Punjabi" to "pa-IN",
-            "Urdu" to "ur-IN", "Japanese" to "ja-JP", "Korean" to "ko-KR", "Spanish" to "es-ES")
+            "Urdu" to "ur-IN", "Japanese" to "ja-JP", "Korean" to "ko-KR", "Spanish" to "es-ES", "French" to "fr-FR", "Arabic" to "ar-SA")
 
         val DEF = mapOf(
             "name" to "Mimiko", "owner" to "बॉस", "lang" to "hi-IN", "lang2" to "en-IN", "mood" to "pyaari",
@@ -209,7 +249,16 @@ class Prefs(c: Context) {
             "cmd_mode_drive" to "driving mode,ड्राइविंग मोड,गाड़ी चला रहा हूँ",
             "cmd_mode_normal" to "normal mode,नॉर्मल मोड,सामान्य मोड,mode off",
             "cmd_reply" to "reply,रिप्लाई,जवाब दो,जवाब भेजो,reply karo",
-            "ai_model" to "claude-haiku-5-5", "ai_key" to "", "heardlog" to "",
+            "cmd_back" to "go back,peeche jao,पीछे जाओ,वापस जाओ,back karo",
+            "cmd_home" to "go home,home jao,होम जाओ,होम स्क्रीन",
+            "cmd_recents" to "recent apps,recents,रीसेंट ऐप्स,रीसेंट",
+            "cmd_notif" to "open notifications,notification kholo,नोटिफिकेशन खोलो,notification dikhao",
+            "cmd_scroll_down" to "scroll down,neeche scroll,नीचे स्क्रॉल,नीचे जाओ",
+            "cmd_scroll_up" to "scroll up,upar scroll,ऊपर स्क्रॉल,ऊपर जाओ",
+            "cmd_click" to "click on,tap on,क्लिक करो,दबाओ,press,click",
+            "cmd_type" to "type,टाइप करो,type karo",
+            "cmd_screenshot" to "screenshot,स्क्रीनशॉट",
+            "ai_model" to "", "ai_provider" to "gemini", "ai_url" to "https://api.groq.com/openai/v1/chat/completions", "ai_key" to "", "heardlog" to "", "ui_lang" to "hi",
             "shortcuts" to "# phrase=action (comma se kai phrase bhi de sakte ho)\n# actions: open:whatsapp | call:Papa | sms:Papa:aa raha hu | url:google.navigation:q=home | say:All the best | cmd:torch on\n# ghar chalo=url:google.navigation:q=home\n# papa ko phone=call:Papa",
             "routines" to "# name=step;step;step   (har step ek command hota hai)\ngood night=sleep mode;alarm 6:30 am\nwork mode=meeting mode;torch off"
         )

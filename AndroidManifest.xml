@@ -25,9 +25,10 @@
     </queries>
     <application android:label="Mimiko" android:icon="@android:drawable/sym_call_incoming"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
-        <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
+        <activity android:name=".HomeActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
+        <activity android:name=".MainActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".CallScreenActivity" android:exported="false" android:showWhenLocked="true"
             android:turnScreenOn="true" android:launchMode="singleTask" android:excludeFromRecents="true"/>
         <activity android:name=".ChatActivity" android:exported="false"/>
@@ -35,6 +36,11 @@
         <service android:name=".NotifService" android:exported="true" android:label="Mimiko"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
+        </service>
+        <service android:name=".MimikoAccess" android:exported="true" android:label="Mimiko control"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/access_config"/>
         </service>
         <service android:name=".MimikoTile" android:exported="true" android:label="Mimiko"
             android:icon="@android:drawable/ic_btn_speak_now" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">

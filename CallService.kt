@@ -201,6 +201,7 @@ class CallService : Service() {
         restoreVol(); removeOverlay(); findOff(); stopRingFx()
         try { unregisterReceiver(rx); unregisterReceiver(pwr) } catch (e: Exception) {}
         try { sr?.destroy() } catch (e: Exception) {}
+        VoskEngine.stop()
         tts?.shutdown()
         super.onDestroy()
     }
@@ -859,6 +860,24 @@ class CallService : Service() {
             r("cmd_music") -> { mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); true }
             r("cmd_timer") -> { setTimer(x); true }
             r("cmd_alarm") -> { setAlarm(x); true }
+            r("cmd_notif") -> { acc()?.let { it.notifications(); okSay() }; true }
+            r("cmd_back") -> { acc()?.let { it.back(); okSay() }; true }
+            r("cmd_home") -> { acc()?.let { it.home(); okSay() }; true }
+            r("cmd_recents") -> { acc()?.let { it.recents(); okSay() }; true }
+            r("cmd_screenshot") -> { acc()?.let { it.screenshot(); okSay() }; true }
+            r("cmd_scroll_down") -> { acc()?.let { it.scroll(true); okSay() }; true }
+            r("cmd_scroll_up") -> { acc()?.let { it.scroll(false); okSay() }; true }
+            r("cmd_click") -> {
+                val q = cleanQ(nameFrom(x, prefs.g("cmd_click")))
+                acc()?.let { speak(if (it.clickText(q)) t("क्लिक कर दिया।", "Clicked.") else t("$q नहीं मिला।", "Could not find $q.")) }
+                true
+            }
+            r("cmd_type") -> {
+                val kw = kwOf(x, prefs.g("cmd_type"))
+                val q = if (kw != null) x.substring(x.indexOf(kw) + kw.length).trim() else ""
+                acc()?.let { speak(if (q.isNotBlank() && it.typeText(q)) t("लिख दिया।", "Typed.") else t("कोई टेक्स्ट बॉक्स चुना नहीं है।", "No text box is selected.")) }
+                true
+            }
             r("cmd_open") -> { openApp(x); true }
             c("cmd_vibrate") -> { ringer(AudioManager.RINGER_MODE_VIBRATE, "फोन वाइब्रेट पर कर दिया।", "Phone set to vibrate."); true }
             r("cmd_silent") -> { ringer(AudioManager.RINGER_MODE_SILENT, "फोन साइलेंट कर दिया।", "Phone is silent now."); true }
@@ -916,6 +935,17 @@ class CallService : Service() {
             if (command(x, false, !busy && !wake)) { ChatBus.add("u", x); return }
         }
         if (isFinal && wakeText != null && !busy) { lastCmd = now; routeFree(wakeText) }
+    }
+
+    private fun okSay() { speak(t("ठीक है।", "Okay.")) }
+
+    private fun cleanQ(q: String): String =
+        q.split(" ").filter { it !in setOf("par", "pe", "on", "the", "पर", "पे", "को", "ko") }.joinToString(" ").trim()
+
+    private fun acc(): MimikoAccess? {
+        val a = MimikoAccess.inst
+        if (a == null) speak(t("Control access चालू नहीं है। ऐप में Accessibility चालू करो।", "Control access is off. Turn on Accessibility in the app."))
+        return a
     }
 
     // ---------- shortcuts, routines, reply, AI ----------
@@ -1049,6 +1079,18 @@ class CallService : Service() {
 
     private fun startListen() {
         if (!active() || speaking || !granted(Manifest.permission.RECORD_AUDIO)) return
+        if (prefs.b("vosk") && VoskEngine.ready(this, prefs.g("lang"))) {
+            main.post {
+                val okv = VoskEngine.start(this, prefs.g("lang")) { txt, fin ->
+                    main.post {
+                        if (fin) { prefs.put("lastheard", txt); prefs.addHeard(txt) }
+                        handle(listOf(txt), fin)
+                    }
+                }
+                if (!okv) prefs.put("lasterr", VoskEngine.status)
+            }
+            return
+        }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) { prefs.put("lasterr", "Speech service nahi mili (Google app update karo)"); return }
         main.post {
             try {
@@ -1071,5 +1113,5 @@ class CallService : Service() {
         }
     }
 
-    private fun stopListen() { main.post { try { sr?.cancel() } catch (e: Exception) {} } }
+    private fun stopListen() { main.post { try { sr?.cancel() } catch (e: Exception) {}; VoskEngine.pause() } }
 }

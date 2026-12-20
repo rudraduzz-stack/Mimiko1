@@ -221,8 +221,9 @@ class MainActivity : Activity() {
         }
         lbl("Doosri language bhi samjho (jaise en-IN, taaki English commands bhi chalein)"); edit("lang2")
         lbl("Language pack (lines + commands us language mein badal jayengi)")
-        val pk = spin(listOf("Hindi / Hinglish (default)", "English", "Japanese 日本語"))
-        btn("Pack lagao") { save(); p.applyPack(listOf("hi", "en", "ja")[pk.selectedItemPosition]); hardRecreate() }
+        val packIds = listOf("hi") + Prefs.PACKS.map { it.id }
+        val pk = spin(listOf("Hindi / Hinglish (default)") + Prefs.PACKS.map { it.title })
+        btn("Pack lagao") { save(); p.applyPack(packIds[pk.selectedItemPosition]); hardRecreate() }
         note("App ke buttons Hinglish mein rehte hain. Pack se Mimiko ki baat aur commands badalte hain. Japanese mein sirf call utha/kaat aur naam wale commands diye hain, baaki commands tum khud likh sakte ho.")
 
         // PERSONA
@@ -298,8 +299,8 @@ class MainActivity : Activity() {
 
         card("🧠 AI dimaag (Claude)")
         sw("AI se baatein aur natural commands (ON)", "ai")
-        lbl("API key (console.anthropic.com se)"); edit("ai_key").inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        lbl("Model"); edit("ai_model")
+        lbl("API key (Gemini FREE: aistudio.google.com/api-keys)"); edit("ai_key").inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        lbl("Provider: gemini (FREE) / claude / openai"); edit("ai_provider"); lbl("Model (khali chhodo = auto)"); edit("ai_model"); lbl("OpenAI-compatible URL (Groq/OpenRouter, sirf openai ke liye)"); edit("ai_url")
         note("Key sirf is phone mein rehti hai. 'Mimiko' ke baad jo command na samajh aaye wo AI ke paas jata hai, aur wo baat Anthropic ke server par jaati hai. Har sawaal par thode paise lagte hain. Backup mein key share nahi hoti.")
 
         card("⚡ Shortcuts & Routines")
